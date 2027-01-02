@@ -46,7 +46,7 @@ class ConditionToScanTest {
             t | ts >= '2026-01-02' | [2026-01-02T00:00:00Z, +inf) | -
             t | '2026-01-02' > ts | [-inf, 2026-01-02T00:00:00Z) | -
             t | ts = '2026-01-02' | [2026-01-02T00:00:00Z, 2026-01-02T00:00:00.000001Z) | -
-            t | ts != '2026-01-02' | [-inf, +inf) terms [$0 != 1767312000000000] | !=($0, 2026-01-02T00:00:00Z)
+            t | ts != '2026-01-02' | [-inf, +inf) terms [$0 != 1767312000000000] | -
             t | ts is null | [-inf, +inf) | is_null($0)
             t | ts = cast(null as timestamp) | [-inf, +inf) | =($0, NULL:TIMESTAMP)
             t | not (ts < '2026-01-02') | [-inf, +inf) | not(<($0, 2026-01-02T00:00:00Z))
@@ -125,20 +125,20 @@ class ConditionToScanTest {
             n | at >= cast('2026-01-01T00:00:00.000000001' as timestamp_ns) | [-inf, +inf) | >=($3, 1767225600000000001)
             n | x > cast('2026-01-01' as timestamp_ns) | [-inf, +inf) | >($1, 1767225600000000000)
             n | a = '11111111-2222-3333-4444-555555555555' | [-inf, +inf) terms [$2 = \
-            '11111111-2222-3333-4444-555555555555'] | =($2, 11111111-2222-3333-4444-555555555555)
+            '11111111-2222-3333-4444-555555555555'] | -
             n | a != '11111111-2222-3333-4444-555555555555' | [-inf, +inf) | !=($2, \
             11111111-2222-3333-4444-555555555555)
             n | a > '11111111-2222-3333-4444-555555555555' | [-inf, +inf) | >($2, 11111111-2222-3333-4444-555555555555)
-            t | x between 1 and 2 | [-inf, +inf) terms [$1 >= 1, $1 <= 2] | between($1, 1, 2)
+            t | x between 1 and 2 | [-inf, +inf) terms [$1 >= 1, $1 <= 2] | -
             t | x between 1 and null | [-inf, +inf) | between($1, 1, NULL:LONG)
             t | x not between 1 and 2 | [-inf, +inf) | not(between($1, 1, 2))
             t | x in (1, 2) | [-inf, +inf) | in($1, 1, 2)
             t | not x = 1 | [-inf, +inf) | not(=($1, 1))
-            t | 5 > x | [-inf, +inf) terms [$1 < 5] | >(5, $1)
-            t | 5 <= x | [-inf, +inf) terms [$1 >= 5] | <=(5, $1)
-            t | x > 1.5 | [-inf, +inf) terms [$1 > 1] | >($1, 1.5)
-            t | 1.5 >= x | [-inf, +inf) terms [$1 <= 1] | >=(1.5, $1)
-            t | d = 1 | [-inf, +inf) terms [$2 = 1.0] | =($2, 1)
+            t | 5 > x | [-inf, +inf) terms [$1 < 5] | -
+            t | 5 <= x | [-inf, +inf) terms [$1 >= 5] | -
+            t | x > 1.5 | [-inf, +inf) terms [$1 > 1] | -
+            t | 1.5 >= x | [-inf, +inf) terms [$1 <= 1] | -
+            t | d = 1 | [-inf, +inf) terms [$2 = 1.0] | -
             t | d > x | [-inf, +inf) | >($2, $1)
             t | b | [-inf, +inf) | $5
             t | b = false | [-inf, +inf) | =($5, false)
@@ -151,8 +151,8 @@ class ConditionToScanTest {
             t | v between 'a' and 'b' | [-inf, +inf) | between($4, 'a', 'b')
             t | s in ('a', 'b') | [-inf, +inf) | in($3, 'a', 'b')
             t | s like 'a%' | [-inf, +inf) | like($3, 'a%')
-            t | x = 1 and (d > 1 or s = 'a') | [-inf, +inf) terms [$1 = 1] | and(=($1, 1), or(>($2, 1), =($3, 'a')))
-            t | x > 1 and null | [-inf, +inf) terms [$1 > 1] | and(>($1, 1), NULL:BOOLEAN)
+            t | x = 1 and (d > 1 or s = 'a') | [-inf, +inf) terms [$1 = 1] | or(>($2, 1), =($3, 'a'))
+            t | x > 1 and null | [-inf, +inf) terms [$1 > 1] | NULL:BOOLEAN
             t | x = 1 or null | [-inf, +inf) | or(=($1, 1), NULL:BOOLEAN)
             t | (x > 1) is null | [-inf, +inf) | is_null(>($1, 1))
             t | (x > 1) = true | [-inf, +inf) | =(>($1, 1), true)
@@ -189,7 +189,7 @@ class ConditionToScanTest {
             11111111-2222-3333-4444-555555555555)
             n | a = a | [-inf, +inf) | =($2, $2)
             n | x between 5 and cast('2026-01-01' as timestamp_ns) | [-inf, +inf) | between($1, 5, 1767225600000000000)
-            t | x / 0 = 1 and x = 2 | [-inf, +inf) terms [$1 = 2] | and(=(/($1, 0), 1), =($1, 2))
+            t | x / 0 = 1 and x = 2 | [-inf, +inf) terms [$1 = 2] | =(/($1, 0), 1)
             t | x + 1 = 2 | [-inf, +inf) | =(+($1, 1), 2)
             t | false | [-inf, +inf) | false
             t | 1 = 2 | [-inf, +inf) | =(1, 2)

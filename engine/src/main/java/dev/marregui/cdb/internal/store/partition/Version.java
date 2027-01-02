@@ -47,7 +47,7 @@ import dev.marregui.cdb.internal.vector.Vector;
  * flight, and a read that meets a release waits for it on the version's lock.
  * <p>
  * Each version keeps, per column, what its reads derive once: a {@link ZoneMap} of an 8-byte column, a
- * {@link TextCache} of a VARCHAR column, the last constant a pre-filter compared a text column with, whether a SYMBOL
+ * {@link TextCache} of a VARCHAR column, the last constant a filter compared a text column with, whether a SYMBOL
  * column holds a NULL. Each is built on first use by whichever reader thread needs it and published through an
  * atomic array; two threads that race build equal ones, and one wins. They live on the heap and survive a release. A
  * version that appends in place to another, its rows below the other's row count the other's bytes, starts from the
@@ -955,18 +955,20 @@ public final class Version implements PartitionReader {
             final int[] sel,
             final int count,
             final Compare op,
-            final long constant
+            final long constant,
+            final boolean nulls
     ) {
         final Mapped m = acquire(column, CdbType.LONG, CdbType.TIMESTAMP);
         try {
             if (m == null) {
-                // every row NULL, kept
-                return PartitionReader.keepAll(sel, n, count);
+                // every row NULL
+                return nulls ? PartitionReader.keepAll(sel, n, count) : 0;
             }
             if (m.packed() != null) {
-                return refine(m.packed(), from, n, sel, count, op, constant);
+                return refine(m.packed(), from, n, sel, count, op, constant, nulls);
             }
-            return refine(m.data(), zoneMap(column, ZoneMap.Keys.LONG), false, from, n, sel, count, op, constant);
+            return refine(m.data(), zoneMap(column, ZoneMap.Keys.LONG), false, from, n, sel, count, op, constant,
+                    nulls);
         } finally {
             release();
         }
@@ -980,21 +982,22 @@ public final class Version implements PartitionReader {
             final int[] sel,
             final int count,
             final Compare op,
-            final double constant
+            final double constant,
+            final boolean nulls
     ) {
         final Mapped m = acquire(column, CdbType.DOUBLE, CdbType.DOUBLE);
         try {
             if (m == null) {
-                return PartitionReader.keepAll(sel, n, count);
+                return nulls ? PartitionReader.keepAll(sel, n, count) : 0;
             }
             // Double.compare puts NaN above every other value: its key goes above every key a value that is not NaN has
             final long key = Double.isNaN(constant)
                     ? Long.MAX_VALUE
                     : ZoneMap.doubleKey(Double.doubleToRawLongBits(constant));
             if (m.packed() != null) {
-                return refine(m.packed(), from, n, sel, count, op, key);
+                return refine(m.packed(), from, n, sel, count, op, key, nulls);
             }
-            return refine(m.data(), zoneMap(column, ZoneMap.Keys.DOUBLE), true, from, n, sel, count, op, key);
+            return refine(m.data(), zoneMap(column, ZoneMap.Keys.DOUBLE), true, from, n, sel, count, op, key, nulls);
         } finally {
             release();
         }
@@ -1028,7 +1031,7 @@ public final class Version implements PartitionReader {
                 while (end < count && from + sel[end] < blockEnd) {
                     end++;
                 }
-                if (zoneMap.verdict(segment, block, high, high, false) != ZoneMap.Verdict.NONE) {
+                if (zoneMap.verdict(segment, block, high, high, false, false) != ZoneMap.Verdict.NONE) {
                     kept = refineUuids(segment, from, sel, i, end, high, low, kept);
                 }
                 i = end;
@@ -1132,11 +1135,17 @@ public final class Version implements PartitionReader {
                 first += KEY_GROUP;
             }
         }
-        long at = (from + first) * Integer.BYTES;
-        for (int i = first; i < n; i++, at += Integer.BYTES) {
-            final int k = segment.get(INT_LE, at);
-            sel[kept] = i;
-            kept += k >= 0 && (k == key ? keepEqual : keepOther) ? 1 : 0;
+        // from the sign bits, without a comparison that the JIT may compile to a jump: with ten symbols in the column
+        // the loop then takes 0.7 ns a row in place of 1.3
+        final int other = keepOther ? 1 : 0;
+        final int turn = keepEqual == keepOther ? 0 : 1;
+        final long at = (from + first) * Integer.BYTES;
+        for (int i = 0; i < n - first; i++) {
+            final int k = segment.get(INT_LE, at + (long) i * Integer.BYTES);
+            final int differ = k ^ key;
+            final int equal = 1 ^ (differ | -differ) >>> 31;
+            sel[kept] = first + i;
+            kept += ~k >>> 31 & (other ^ equal & turn);
         }
         return kept;
     }
@@ -1391,7 +1400,7 @@ public final class Version implements PartitionReader {
     }
 
     /**
-     * The pre-filter of an 8-byte column over its keys (a DOUBLE's by {@link ZoneMap#doubleKey}) and the rows an
+     * The filter of an 8-byte column over its keys (a DOUBLE's by {@link ZoneMap#doubleKey}) and the rows an
      * earlier term kept, the offsets {@code sel[0, count)} from {@code from}, ascending, in a chunk of {@code n}
      * rows: the survivors of a block the zone map rules out are dropped, those of a block it rules in kept without a
      * read, and the others compared one by one; the kept offsets stay in place, in order. Every row of the chunk, a
@@ -1406,21 +1415,22 @@ public final class Version implements PartitionReader {
             final int[] sel,
             final int count,
             final Compare op,
-            final long key
+            final long key,
+            final boolean nulls
     ) {
         final long lo = keepLow(op, key);
         final long hi = keepHigh(op, key);
         final boolean outside = op == Compare.NE;
         // two methods, so an uncommon trap in one loop leaves the other's compiled code in place
         return count == n
-                ? refineChunk(segment, zones, doubles, from, n, sel, lo, hi, outside)
-                : refineSurvivors(segment, zones, doubles, from, sel, count, lo, hi, outside);
+                ? refineChunk(segment, zones, doubles, from, n, sel, lo, hi, outside, nulls)
+                : refineSurvivors(segment, zones, doubles, from, sel, count, lo, hi, outside, nulls);
     }
 
     // refine of a packed column, which has its blocks' bounds itself
     private static int refine(final PackedColumn packedColumn, final long from, final int n, final int[] sel,
-            final int count, final Compare op, final long key) {
-        return packedColumn.refine(from, n, sel, count, keepLow(op, key), keepHigh(op, key), op == Compare.NE);
+            final int count, final Compare op, final long key, final boolean nulls) {
+        return packedColumn.refine(from, n, sel, count, keepLow(op, key), keepHigh(op, key), op == Compare.NE, nulls);
     }
 
     // refine of the survivors sel[0, count): grouped by block, so each block's verdict is read once
@@ -1433,7 +1443,8 @@ public final class Version implements PartitionReader {
             final int count,
             final long lo,
             final long hi,
-            final boolean outside
+            final boolean outside,
+            final boolean nulls
     ) {
         int kept = 0;
         int i = 0;
@@ -1444,7 +1455,7 @@ public final class Version implements PartitionReader {
             while (end < count && from + sel[end] < blockEnd) {
                 end++;
             }
-            switch (zones.verdict(segment, block, lo, hi, outside)) {
+            switch (zones.verdict(segment, block, lo, hi, outside, nulls)) {
                 case NONE -> {
                 }
                 case ALL -> {
@@ -1452,9 +1463,8 @@ public final class Version implements PartitionReader {
                         sel[kept++] = sel[k];
                     }
                 }
-                case SOME -> kept = doubles
-                        ? refineDoubles(segment, from, sel, i, end, lo, hi, outside, kept)
-                        : refineLongs(segment, from, sel, i, end, lo, hi, outside, kept);
+                case SOME -> kept = RangeLoops.keepOf(segment, zones.zone(segment, block), doubles, from, sel, i, end,
+                        lo, hi, outside, nulls, kept);
             }
             i = end;
         }
@@ -1471,7 +1481,8 @@ public final class Version implements PartitionReader {
             final int[] sel,
             final long lo,
             final long hi,
-            final boolean outside
+            final boolean outside,
+            final boolean nulls
     ) {
         final long to = from + n;
         int kept = 0;
@@ -1479,7 +1490,7 @@ public final class Version implements PartitionReader {
         while (row < to) {
             final int block = (int) (row >>> ZoneMap.BLOCK_SHIFT);
             final long blockEnd = Math.min(to, (long) (block + 1) << ZoneMap.BLOCK_SHIFT);
-            switch (zones.verdict(segment, block, lo, hi, outside)) {
+            switch (zones.verdict(segment, block, lo, hi, outside, nulls)) {
                 case NONE -> {
                 }
                 case ALL -> {
@@ -1487,72 +1498,16 @@ public final class Version implements PartitionReader {
                         sel[kept++] = (int) (r - from);
                     }
                 }
-                case SOME -> kept = doubles
-                        ? scanDoubles(segment, from, row, blockEnd, lo, hi, outside, sel, kept)
-                        : scanLongs(segment, from, row, blockEnd, lo, hi, outside, sel, kept);
+                case SOME -> kept = RangeLoops.keep(segment, zones.zone(segment, block), doubles, from, row, blockEnd,
+                        lo, hi, outside, nulls, sel, kept);
             }
             row = blockEnd;
         }
         return kept;
     }
 
-    // refineLongs of the rows [row, end), in sequence
-    private static int scanLongs(
-            final MemorySegment segment,
-            final long from,
-            final long row,
-            final long end,
-            final long lo,
-            final long hi,
-            final boolean outside,
-            final int[] sel,
-            final int kept
-    ) {
-        int out = kept;
-        for (long r = row; r < end; r++) {
-            final long v = segment.get(LONG_LE, r * Long.BYTES);
-            sel[out] = (int) (r - from);
-            out += v == Long.MIN_VALUE || ((v >= lo && v <= hi) != outside) ? 1 : 0;
-        }
-        return out;
-    }
-
-    // refineDoubles of the rows [row, end), in sequence
-    private static int scanDoubles(
-            final MemorySegment segment,
-            final long from,
-            final long row,
-            final long end,
-            final long lo,
-            final long hi,
-            final boolean outside,
-            final int[] sel,
-            final int kept
-    ) {
-        int out = kept;
-        for (long r = row; r < end; r++) {
-            final long bits = segment.get(LONG_LE, r * Long.BYTES);
-            final long key = ZoneMap.doubleKey(bits);
-            sel[out] = (int) (r - from);
-            out += ZoneMap.isNaN(bits) || ((key >= lo && key <= hi) != outside) ? 1 : 0;
-        }
-        return out;
-    }
-
-    // writes the kept offsets of sel[start, end) from sel[kept] on; kept is at most start, so no unread offset is lost
-    private static int refineLongs(final MemorySegment segment, final long from, final int[] sel, final int start,
-            final int end, final long lo, final long hi, final boolean outside, final int kept) {
-        int out = kept;
-        for (int k = start; k < end; k++) {
-            final int offset = sel[k];
-            final long v = segment.get(LONG_LE, (from + offset) * Long.BYTES);
-            sel[out] = offset;
-            out += v == Long.MIN_VALUE || ((v >= lo && v <= hi) != outside) ? 1 : 0;
-        }
-        return out;
-    }
-
-    // refineLongs of a UUID column, keeping the rows equal to the constant
+    // writes the offsets of sel[start, end) whose UUID is the constant from sel[kept] on; kept is at most start, so
+    // no unread offset is lost
     private static int refineUuids(final MemorySegment segment, final long from, final int[] sel, final int start,
             final int end, final long high, final long low, final int kept) {
         int out = kept;
@@ -1561,20 +1516,6 @@ public final class Version implements PartitionReader {
             final long at = (from + offset) * Uuids.BYTES;
             sel[out] = offset;
             out += segment.get(LONG_LE, at) == high && segment.get(LONG_LE, at + Long.BYTES) == low ? 1 : 0;
-        }
-        return out;
-    }
-
-    // refineLongs over the keys of a DOUBLE column
-    private static int refineDoubles(final MemorySegment segment, final long from, final int[] sel, final int start,
-            final int end, final long lo, final long hi, final boolean outside, final int kept) {
-        int out = kept;
-        for (int k = start; k < end; k++) {
-            final int offset = sel[k];
-            final long bits = segment.get(LONG_LE, (from + offset) * Long.BYTES);
-            final long key = ZoneMap.doubleKey(bits);
-            sel[out] = offset;
-            out += ZoneMap.isNaN(bits) || ((key >= lo && key <= hi) != outside) ? 1 : 0;
         }
         return out;
     }
@@ -1666,7 +1607,7 @@ public final class Version implements PartitionReader {
         return textCaches.compareAndSet(column, null, fresh) ? fresh : textCaches.get(column);
     }
 
-    /** The constant of a text pre-filter, resolved for {@code column}: kept until the next constant replaces it. */
+    /** The constant of a text filter, resolved for {@code column}: kept until the next constant replaces it. */
     private Probe probe(final int column, final String constant) {
         final Probe last = probes.get(column);
         if (last != null && Objects.equals(last.constant(), constant)) {
@@ -1993,7 +1934,7 @@ public final class Version implements PartitionReader {
     }
 
     /**
-     * A text pre-filter's constant resolved for one column: a SYMBOL's dictionary key (-1 when absent), a VARCHAR's
+     * A text filter's constant resolved for one column: a SYMBOL's dictionary key (-1 when absent), a VARCHAR's
      * UTF-8 bytes (null for a null constant).
      */
     private static Probe probeText(final String constant) {

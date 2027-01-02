@@ -11,7 +11,7 @@
 <rect x="40" y="134" width="210" height="116" rx="8" fill="#1E1E1E" stroke="#6FAEE8" stroke-width="1.2"/>
 <text x="56" y="160" font-size="14" fill="#6FAEE8">a query</text>
 <text x="56" y="184" font-size="13" fill="#E8E8E8">exec, planner, catalog</text>
-<text x="56" y="206" font-size="13" fill="#9AA0A6">read pages, pre-filter,</text>
+<text x="56" y="206" font-size="13" fill="#9AA0A6">read pages, filter,</text>
 <text x="56" y="228" font-size="13" fill="#9AA0A6">seek a timestamp</text>
 <rect x="40" y="296" width="210" height="116" rx="8" fill="#1E1E1E" stroke="#6FAEE8" stroke-width="1.2"/>
 <text x="56" y="322" font-size="14" fill="#6FAEE8">a commit</text>

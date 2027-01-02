@@ -82,9 +82,10 @@ final class Pushdown {
         final List<Bound> above = new ArrayList<>();
         for (final Bound term : terms) {
             final Bound compared = ScanTerms.comparison(term, fields);
-            all.addAll(ScanTerms.of(compared, fields, timestamp, planner.nowMicros()));
+            final List<Plan.ScanTerm> found = ScanTerms.of(compared, fields, timestamp, planner.nowMicros());
+            all.addAll(found);
             // the filter keeps a term unless the scan keeps exactly the rows it would
-            if (!ScanTerms.exact(compared, fields)
+            if (!ScanTerms.exact(compared, found, fields)
                     && !(timestamp >= 0 && Pruning.held(term, timestamp, fields.get(timestamp).type()))) {
                 above.add(term);
             }

@@ -1,6 +1,6 @@
 package dev.marregui.cdb.internal.store.schema;
 
-/** A comparison of a column with a constant, as a scan pre-filter applies it ({@code PartitionReader.refineLong}). */
+/** A comparison of a column with a constant, as a scan applies it ({@code PartitionReader.refineLong}). */
 public enum Compare {
     EQ,
     NE,

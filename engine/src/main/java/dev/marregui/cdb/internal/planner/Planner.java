@@ -116,7 +116,7 @@ public final class Planner {
 
     /**
      * {@link #plan(Ast.Statement, Function, long, BiFunction)}; {@code scanShortcuts} false plans every scan plainly,
-     * as plans were before scans took shortcuts: no pre-filter terms (so every filter stays) and a LATEST ON's scan in
+     * as plans were before scans took shortcuts: no scan terms (so every filter stays) and a LATEST ON's scan in
      * time order. The plain plan is the reference the shortcuts are tested against.
      */
     static Plan plan(

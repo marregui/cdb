@@ -86,7 +86,7 @@ class ExecutorRefusalTest {
     void theSubqueriesOfAChangeAreNoted(final String sql) {
         try (final Store store = Store.open(root)) {
             fill(store);
-            assertThat(Executor.explain(plan(store, sql), store, NOW)).contains("reads [s, v]");
+            assertThat(Executor.explain(plan(store, sql), store, NOW)).contains("reads [s], selects on [v]");
             assertThat(Executor.explain(new Plan.Delete("t", null), store, NOW)).doesNotContain("reads");
         }
     }

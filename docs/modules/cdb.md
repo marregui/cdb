@@ -104,7 +104,7 @@ table, and `CdbLayersTest` checks it. The name of each leads to the page that sa
 | [`internal.store.schema`](../packages/store-schema.md) | A table's definition, and a view's | `TableDef`, `ColumnDef`, `Generated`, `PartitionBy`; `ViewDef`, `ViewInput`, `ViewMapping`, `RefreshPolicy`, `TimeSpans` (sorted time ranges) |
 | [`internal.store.files`](../packages/store-files.md) | The files' formats, writes and forces | `TableFiles`, `ViewFiles` (the text of `_view`), `StoreFiles`, `StoreDiagnostics`, `ExternalFiles` (the files folder), `ExternalFile` |
 | [`internal.store.wal`](../packages/store-wal.md) | The log and the rows it holds until they are applied | `Wal`, `RowBlock`, `BlockArenas` |
-| [`internal.store.partition`](../packages/store-partition.md) | One partition: reading it, rewriting it, keeping it as Parquet | `Version`, `PartitionReader`, `PartitionRewrite`, `Dedup`, `Mappings`, `SymbolTable`, `ZoneMap`, `ColumnPacker`, `PackedColumn`, `Retention`, `ParquetFormat`, `ParquetInflate`, `ExternalParquet`, `ExternalRows`, `ExternalSchema` |
+| [`internal.store.partition`](../packages/store-partition.md) | One partition: reading it, rewriting it, keeping it as Parquet | `Version`, `PartitionReader`, `PartitionRewrite`, `Dedup`, `Mappings`, `SymbolTable`, `ZoneMap`, `RangeLoops`, `ColumnPacker`, `PackedColumn`, `Retention`, `ParquetFormat`, `ParquetInflate`, `ExternalParquet`, `ExternalRows`, `ExternalSchema` |
 | [`internal.parquet`](../packages/parquet.md) | The Parquet file of a detached partition, and the Parquet files of `read_parquet` (module `parquet`) | `ParquetPartitionCodec`, `ExternalParquetReader`, `FileGroups`, `GroupRows`, `FileColumn`, `ListValues`, `PageCodecs` |
 | [`internal.store`](../packages/store.md) | Snapshots, commits and the threads behind them, which share the locks of section 5 | `Store`, `TableState`, `DefaultWriter`, `GeneratedColumns`, `Applier`, `ApplySchedule`, `Checkpointer`, `Checkpoint`, `Compressor`, `LogForcer`, `IlpAppender`, `StorageBudget`, `Views` and `ViewState` (what each view has yet to compute) |
 | [`internal.sql`](../packages/sql.md) | Text to a syntax tree | `Lexer`, `Parser`, `Ast`, `SqlJson` (where a JSON value starts in a statement) |
@@ -218,7 +218,7 @@ The scan avoids work in five ways:
 |---|---|
 | Time range | Binary search on the timestamp file finds the first and last row of the range. |
 | Zone map | Each block of 4,096 rows keeps its minimum, maximum and "has NULL". A block that cannot match is skipped. |
-| Late materialisation | The scan tests its first term on 1,024 rows, each later term only on the rows still kept, then gathers only the rows that pass. Every 8 chunks it reorders its terms, the one that keeps the fewest rows first. |
+| Late materialisation | The scan tests its first term on 1,024 rows, each later term only on the rows still kept, then gathers only the rows that pass. A comparison with a constant is done here alone, without a filter above the scan. Every 8 chunks it reorders its terms, the one that keeps the fewest rows first. |
 | Late read | `ORDER BY … LIMIT` of at most 10,000 rows reads the sort columns first, the rest for kept rows only. |
 | Newest first | `LATEST ON` and `ORDER BY ts DESC` scan from the newest partition. An `ASOF JOIN` looks back so for the last right rows before its left starts. |
 | Spans of a join | A join that bounds the right's time by the left's rows reads a much smaller left first, then only the right rows in its spans. |

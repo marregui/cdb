@@ -152,9 +152,10 @@ Equalities go first at the start. Every 8 chunks, `reorder` sorts the terms by t
 halves the old counts so newer data weighs more. Four rules make this safe:
 
 - The order changes the cost, never the rows.
-- A term on numbers may keep a row whose value is NULL. The filter above the scan decides about it. A term on text is
-  exact.
-- An operator above may narrow a column while it runs (`RuntimeBound`). The scan applies those bounds before the terms.
+- A term keeps exactly the rows it holds for, and none whose value is NULL. Most plans have no filter above the scan
+  that would test them again.
+- An operator above may narrow a column while it runs (`RuntimeBound`). The scan applies those bounds before the terms,
+  and they keep the rows with NULL.
 - When no row is left, the text and JSON terms still check their stored offsets, so a damaged file is found in any
   order.
 

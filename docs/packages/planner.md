@@ -155,7 +155,9 @@ Over a table scan, the filter keeps each term the scan cannot decide exactly. Th
 
 - **A bound on the designated timestamp that the range holds exactly** (`Pruning.held`): a comparison other than `!=`,
   or a `BETWEEN`, with constants of the column's own type.
-- **A text equality or inequality** that `ScanTerms.exact` accepts.
+- **A comparison of a column with a constant, or a `BETWEEN` with two**, that became scan terms (`ScanTerms.exact`).
+  The column can be a `LONG`, a `DOUBLE` or a time; a text only with `=` and `!=`, a `UUID` only with `=`. A
+  `TIMESTAMP` constant must meet a `TIMESTAMP` column: in the unit of another type it may be past the range.
 - **A `SYMBOL IN` with a single non-NULL text constant** that can use the same equality test.
 
 Any other bound on the timestamp narrows the range where it can and stays in the filter too. Such a bound is a computed
@@ -163,8 +165,8 @@ value, as in `ts < now()`, a constant of another type, or one of the last two in
 that should end there gets the open end, `Long.MAX_VALUE`, which lets the last instant in. The whole condition stays
 when one of its terms can fail, and over a view or a file.
 
-A LONG column ordered against a DOUBLE constant can get a whole number scan bound where rounding is safe. Its filter
-still checks the rows the scan kept, including NULLs.
+A LONG column ordered against a DOUBLE constant gets a whole number as its scan bound where rounding is safe, below
+2^53. The same values pass both, so that comparison leaves the filter as well.
 
 > **Learn: why a term must be safe to move.** A guard at the door checks tickets, and a second one inside checks bags.
 > If you swap them, other people reach each guard. Nobody minds, unless a check can end the show: a guard who
@@ -226,7 +228,8 @@ it. The plan it answers does not change afterwards, so the frames of a query can
 ### 2.10 What must stay true
 
 - Moving a term never changes an answer or an error. `Planner.Mode.PLAIN` plans without scan terms, without reading
-  backwards and without shared queries, and tests compare the two.
+  backwards and without shared queries, and tests compare the two. One error may go: that of a sum or product past the
+  range, for a row that another term of the same `WHERE` drops first.
 - A time range is never too narrow for a scan: nothing brings back a row that was not read. It may be too wide only for
   a condition that is still in the filter above, which drops the extra rows. Where the filter left a condition out, the
   range alone decides it, so a later step may narrow that range and never widen it. A scan's spans may be left out

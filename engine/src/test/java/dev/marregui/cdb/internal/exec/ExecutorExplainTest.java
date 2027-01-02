@@ -40,8 +40,7 @@ class ExecutorExplainTest {
             assertThat(lines).containsExactly(Executor.explain(inner, store, NOW).split("\n"));
             assertThat(lines).containsExactly(
                     "Aggregate keys=[s:SYMBOL=$1] aggs=[sum(v):LONG=sum($2)] -- parallel over frames",
-                    "  Filter >($2, 0) -- per frame on the pool",
-                    "    Scan t [0, 1, 2] [-inf, +inf) terms [$2 > 0] -- reads [s, v], selects on [v], frames on the"
+                    "  Scan t [0, 1, 2] [-inf, +inf) terms [$2 > 0] -- reads [s, v], selects on [v], frames on the"
                             + " pool"
             );
         }

@@ -1634,11 +1634,12 @@ WHERE temp > 10 GROUP BY city ORDER BY avg_temp DESC LIMIT 2;
 Limit 0, 2 -- serial
   Sort [$1 desc] -- serial
     Aggregate keys=[city:SYMBOL=$1] aggs=[avg_temp:DOUBLE=avg($2)] -- parallel over frames
-      Filter >($2, 10) -- per frame on the pool
-        Scan weather [0, 1, 2, 3, 4, 5] [-inf, +inf) terms [$2 > 10.0] -- reads [city, temp], selects on [temp], frames on the pool
+      Scan weather [0, 1, 2, 3, 4, 5] [-inf, +inf) terms [$2 > 10.0] -- reads [city, temp], selects on [temp], frames on the pool
 ```
 
-Read it from the bottom up. It is the picture of section 2, drawn by cdb.
+Read it from the bottom up. It is the picture of section 2, drawn by cdb. The scan drops the rows that fail
+`temp > 10` itself, so the plan has no step for the `WHERE`. A condition the scan cannot test, such as
+`temp > rain`, gets a step of its own, `Filter`.
 
 | In the plan | Means |
 |---|---|
@@ -1647,7 +1648,7 @@ Read it from the bottom up. It is the picture of section 2, drawn by cdb.
 | `Scan weather … reads [city, temp]` | of six columns, cdb opens the two the query names |
 | `[-inf, +inf)` | the time range the scan covers: here, all of it |
 | `spans [a, b), [c, d)` | the stretches of time inside that range that the scan reads, for a condition such as `ts < a OR ts >= b` |
-| `terms [$2 > 10.0]` | a test the scan applies while it reads |
+| `terms [$2 > 10.0]` | a test the scan applies while it reads; a row that fails goes no further |
 | `-- parallel over frames`, `-- serial` | whether the step runs on several cores or one |
 
 Add `ts IN '2026-06-02'` to the query and the scan's range becomes `[2026-06-02T00:00:00Z, 2026-06-03T00:00:00Z)`:

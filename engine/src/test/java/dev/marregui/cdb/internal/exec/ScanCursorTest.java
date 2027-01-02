@@ -173,7 +173,7 @@ class ScanCursorTest {
 
     /// Four terms over LONG, DOUBLE and SYMBOL columns keep the same rows in the same order whichever order they are
     /// written in, all 24 of them, in time order and newest first, and those rows are the ones every term keeps
-    /// (numeric terms keep NULL and NaN, the text term is exact); the scan crosses partitions and many re-orderings.
+    /// (none keeps a NULL); the scan crosses partitions and many re-orderings.
     @Test
     void everyOrderOfTheTermsKeepsTheSameRows() {
         final List<Field> fields = List.of(field("x", CdbType.LONG), field("d", CdbType.DOUBLE),

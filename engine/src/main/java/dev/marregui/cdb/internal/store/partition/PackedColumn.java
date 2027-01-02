@@ -265,21 +265,22 @@ final class PackedColumn implements ColumnSource {
     }
 
     /**
-     * The pre-filter of a LONG, timestamp or DOUBLE column, as {@link Version} runs it over a {@code .d} file: keeps in
-     * {@code sel} the offsets from {@code from} of the rows that are NULL or whose key lies in {@code [lo, hi]}, or
-     * outside it when {@code outside}. The rows are {@code sel[0, count)}, or all {@code n} when {@code count} is
-     * {@code n}, which {@code sel} then does not hold. A block is dropped or kept by its bounds when they decide it;
-     * else the bounds become codes, and codes are compared, no value decoded.
+     * The filter of a LONG, timestamp or DOUBLE column, as {@link Version} runs it over a {@code .d} file: keeps in
+     * {@code sel} the offsets from {@code from} of the rows whose key lies in {@code [lo, hi]}, or outside it when
+     * {@code outside}, and of those that are NULL when {@code nulls}. The rows are {@code sel[0, count)}, or all
+     * {@code n} when {@code count} is {@code n}, which {@code sel} then does not hold. A block is dropped or kept
+     * by its bounds when they decide it; else the bounds become codes, and codes are compared, no value decoded.
      */
     int refine(final long from, final int n, final int[] sel, final int count, final long lo, final long hi,
-            final boolean outside) {
+            final boolean outside, final boolean nulls) {
         final boolean all = count == n;
         int kept = 0;
         int i = 0;
         while (i < count) {
             final int block = block(from + (all ? i : sel[i]));
             final int end = blockEnd(block, from, sel, i, count, all);
-            switch (ZoneMap.verdict(least(block), greatest(block), (forms[block] & NULLS) != 0, lo, hi, outside)) {
+            switch (ZoneMap.verdict(least(block), greatest(block), (forms[block] & NULLS) != 0, lo, hi, outside,
+                    nulls)) {
                 case NONE -> {
                 }
                 case ALL -> {
@@ -287,7 +288,7 @@ final class PackedColumn implements ColumnSource {
                         sel[kept++] = all ? k : sel[k];
                     }
                 }
-                case SOME -> kept = refineBlock(block, from, sel, i, end, all, lo, hi, outside, kept);
+                case SOME -> kept = refineBlock(block, from, sel, i, end, all, lo, hi, outside, nulls, kept);
             }
             i = end;
         }
@@ -295,7 +296,7 @@ final class PackedColumn implements ColumnSource {
     }
 
     /**
-     * The pre-filter of a SYMBOL column against {@code key}, -1 for a constant its dictionary lacks, which no row
+     * The filter of a SYMBOL column against {@code key}, -1 for a constant its dictionary lacks, which no row
      * equals: takes and keeps rows as {@link #refine} does, those of {@code key} when {@code keepEqual}, the other
      * values when {@code keepOther}, and never a NULL.
      */
@@ -322,13 +323,14 @@ final class PackedColumn implements ColumnSource {
                 }
                 // one comparison a row: where every value is kept, only a NULL has to go
                 final long wanted = keepAll ? none : key - base;
-                final boolean keepWanted = keepEqual && !keepAll;
+                final int other = keepOther ? 1 : 0;
+                final int turn = (keepEqual && !keepAll) == keepOther ? 0 : 1;
                 for (int k = i; k < end; k++) {
                     final int offset = all ? k : sel[k];
                     final long at = offsets[block] + 4L * (offset - blockAt);
                     final long code = plain ? segment.get(U32, at) : codeAt(block, offset - blockAt);
                     sel[kept] = offset;
-                    kept += (code == wanted ? keepWanted : keepOther) ? 1 : 0;
+                    kept += other ^ RangeLoops.within(code, wanted, 0L) & turn;
                 }
             }
             i = end;
@@ -347,7 +349,7 @@ final class PackedColumn implements ColumnSource {
             final int at = offset - blockAt;
             final long code = plain ? segment.get(U32, offsets[block] + 4L * at) : codeAt(block, at);
             sel[kept] = offset;
-            kept += code != wanted && code != none ? 1 : 0;
+            kept += 1 ^ (RangeLoops.within(code, wanted, 0L) | RangeLoops.within(code, none, 0L));
         }
         return kept;
     }
@@ -526,35 +528,50 @@ final class PackedColumn implements ColumnSource {
         return (int) (row & IN_BLOCK);
     }
 
-    private static int scanBytes(final MemorySegment in, final long src, final int from, final int to, final long low,
-            final long high, final long nullCode, final boolean outside, final int[] sel, final int kept) {
+    private static int scanBytes(final MemorySegment in, final long src, final int from, final int to,
+            final RangeLoops.Range range, final int[] sel, final int kept) {
+        final long low = range.low();
+        final long span = range.span();
+        final int flip = range.flip();
+        final boolean nullsDiffer = range.nullsDiffer();
         int out = kept;
         for (int k = from; k < to; k++) {
             final long code = in.get(U8, src + k) & 0xFF;
             sel[out] = k;
-            out += code == nullCode || ((code >= low && code <= high) != outside) ? 1 : 0;
+            final int keep = RangeLoops.within(code, low, span) ^ flip;
+            out += nullsDiffer && code == 0L ? keep ^ 1 : keep;
         }
         return out;
     }
 
-    private static int scanInts(final MemorySegment in, final long src, final int from, final int to, final long low,
-            final long high, final long nullCode, final boolean outside, final int[] sel, final int kept) {
+    private static int scanInts(final MemorySegment in, final long src, final int from, final int to,
+            final RangeLoops.Range range, final int[] sel, final int kept) {
+        final long low = range.low();
+        final long span = range.span();
+        final int flip = range.flip();
+        final boolean nullsDiffer = range.nullsDiffer();
         int out = kept;
         for (int k = from; k < to; k++) {
             final long code = in.get(U32, src + 4L * k) & INT_MASK;
             sel[out] = k;
-            out += code == nullCode || ((code >= low && code <= high) != outside) ? 1 : 0;
+            final int keep = RangeLoops.within(code, low, span) ^ flip;
+            out += nullsDiffer && code == 0L ? keep ^ 1 : keep;
         }
         return out;
     }
 
-    private static int scanShorts(final MemorySegment in, final long src, final int from, final int to, final long low,
-            final long high, final long nullCode, final boolean outside, final int[] sel, final int kept) {
+    private static int scanShorts(final MemorySegment in, final long src, final int from, final int to,
+            final RangeLoops.Range range, final int[] sel, final int kept) {
+        final long low = range.low();
+        final long span = range.span();
+        final int flip = range.flip();
+        final boolean nullsDiffer = range.nullsDiffer();
         int out = kept;
         for (int k = from; k < to; k++) {
             final long code = in.get(U16, src + 2L * k) & 0xFFFF;
             sel[out] = k;
-            out += code == nullCode || ((code >= low && code <= high) != outside) ? 1 : 0;
+            final int keep = RangeLoops.within(code, low, span) ^ flip;
+            out += nullsDiffer && code == 0L ? keep ^ 1 : keep;
         }
         return out;
     }
@@ -680,37 +697,51 @@ final class PackedColumn implements ColumnSource {
 
     // refine of the rows at indexes [i, end), all of one block, which its bounds do not decide
     private int refineBlock(final int block, final long from, final int[] sel, final int i, final int end,
-            final boolean all, final long lo, final long hi, final boolean outside, final int kept) {
+            final boolean all, final long lo, final long hi, final boolean outside, final boolean nulls,
+            final int kept) {
         final int bare = forms[block] & ~NULLS;
         // the block's first row as an offset from from: negative when the chunk starts inside the block
         final int blockAt = (int) (((long) block << ZoneMap.BLOCK_SHIFT) - from);
         int out = kept;
+        final boolean hasNull = (forms[block] & NULLS) != 0;
         if (bare == PLAIN || bare == FLOAT) {
+            final RangeLoops.Range range =
+                    RangeLoops.Range.of(Long.MIN_VALUE + 1L, Long.MAX_VALUE, lo, hi, hasNull, outside, nulls);
+            final long low = range.low();
+            final long span = range.span();
+            final int flip = range.flip();
+            final boolean nullsDiffer = range.nullsDiffer();
             for (int k = i; k < end; k++) {
                 final int offset = all ? k : sel[k];
                 final long key = plainKey(block, bare, offset - blockAt);
                 sel[out] = offset;
-                out += key == Long.MIN_VALUE || ((key >= lo && key <= hi) != outside) ? 1 : 0;
+                final int keep = RangeLoops.within(key, low, span) ^ flip;
+                out += nullsDiffer && key == Long.MIN_VALUE ? keep ^ 1 : keep;
             }
             return out;
         }
-        final long low = codesBelow(block, lo, false);
-        final long high = codesBelow(block, hi, true) - 1L;
-        final long nullCode = (forms[block] & NULLS) != 0 ? 0L : -1L;
+        // code 0 is NULL in a block that has one
+        final RangeLoops.Range range = RangeLoops.Range.of(hasNull ? 1L : 0L, INT_MASK, codesBelow(block, lo, false),
+                codesBelow(block, hi, true) - 1L, hasNull, outside, nulls);
         if (!all) {
+            final long low = range.low();
+            final long span = range.span();
+            final int flip = range.flip();
+            final boolean nullsDiffer = range.nullsDiffer();
             for (int k = i; k < end; k++) {
                 final int offset = sel[k];
                 final long code = codeAt(block, offset - blockAt);
                 sel[out] = offset;
-                out += code == nullCode || ((code >= low && code <= high) != outside) ? 1 : 0;
+                final int keep = RangeLoops.within(code, low, span) ^ flip;
+                out += nullsDiffer && code == 0L ? keep ^ 1 : keep;
             }
             return out;
         }
         final long src = offsets[block] - (long) blockAt * width(bare, kind);
         return switch (bare) {
-            case BYTE -> scanBytes(segment, src, i, end, low, high, nullCode, outside, sel, out);
-            case SHORT -> scanShorts(segment, src, i, end, low, high, nullCode, outside, sel, out);
-            case INT -> scanInts(segment, src, i, end, low, high, nullCode, outside, sel, out);
+            case BYTE -> scanBytes(segment, src, i, end, range, sel, out);
+            case SHORT -> scanShorts(segment, src, i, end, range, sel, out);
+            case INT -> scanInts(segment, src, i, end, range, sel, out);
             default -> throw new IllegalStateException("refuse a block of one value its bounds did not decide [block="
                     + block + ']');
         };

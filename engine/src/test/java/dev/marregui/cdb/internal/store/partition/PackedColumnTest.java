@@ -156,8 +156,10 @@ class PackedColumnTest {
                 assertThat(gathered[i]).as("row %d", some[i]).isEqualTo(expected[some[i]]);
             }
             for (final int row : some) {
-                sameRefine(pair, (v, from, n, sel, count, op) -> v.refineLong(0, from, n, sel, count, op,
-                        expected[row] - row % 2));
+                for (final boolean nulls : new boolean[] {true, false}) {
+                    sameRefine(pair, (v, from, n, sel, count, op) -> v.refineLong(0, from, n, sel, count, op,
+                            expected[row] - row % 2, nulls));
+                }
             }
         }
     }
@@ -188,8 +190,10 @@ class PackedColumnTest {
                         .isEqualTo(Double.doubleToRawLongBits(expected[some[i]]));
             }
             for (final int row : some) {
-                sameRefine(pair, (v, from, n, sel, count, op) -> v.refineDouble(0, from, n, sel, count, op,
-                        row % 2 == 0 ? expected[row] : Math.nextUp(expected[row])));
+                for (final boolean nulls : new boolean[] {true, false}) {
+                    sameRefine(pair, (v, from, n, sel, count, op) -> v.refineDouble(0, from, n, sel, count, op,
+                            row % 2 == 0 ? expected[row] : Math.nextUp(expected[row]), nulls));
+                }
             }
         }
     }

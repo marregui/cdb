@@ -23,14 +23,14 @@ class ZoneMapUuidTest {
         assertThat(verdict(map, column, 1, 7L)).isEqualTo(ZoneMap.Verdict.NONE);
     }
 
-    /// Only a value with both halves reserved is NULL: a block with one is read, a block with the reserved high half
-    /// beside another low half has that half as a key.
+    /// Only a value with both halves reserved is NULL, which no constant equals: a block with one is skipped, a block
+    /// with the reserved high half beside another low half has that half as a key.
     @Test
     void takesOnlyBothReservedHalvesAsNull() {
         final MemorySegment column = column();
         set(column, 3, Uuids.NULL_HALF, Uuids.NULL_HALF);
-        assertThat(verdict(ZoneMap.of(ROWS, ZoneMap.Keys.UUID_HIGH), column, 0, ROWS))
-                .isEqualTo(ZoneMap.Verdict.SOME);
+        assertThat(verdict(ZoneMap.of(ROWS, ZoneMap.Keys.UUID_HIGH), column, 0, Uuids.NULL_HALF))
+                .isEqualTo(ZoneMap.Verdict.NONE);
         set(column, 3, Uuids.NULL_HALF, 1L);
         final ZoneMap map = ZoneMap.of(ROWS, ZoneMap.Keys.UUID_HIGH);
         assertThat(verdict(map, column, 0, ROWS)).isEqualTo(ZoneMap.Verdict.NONE);
@@ -53,6 +53,6 @@ class ZoneMapUuidTest {
 
     private static ZoneMap.Verdict verdict(final ZoneMap map, final MemorySegment column, final int block,
             final long high) {
-        return map.verdict(column, block, high, high, false);
+        return map.verdict(column, block, high, high, false, false);
     }
 }

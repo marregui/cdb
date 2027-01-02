@@ -26,10 +26,10 @@
 <text x="626" y="272" font-size="13" fill="#E8E8E8">kept, not read</text>
 <rect x="895" y="134" width="265" height="160" rx="8" fill="#2A2618" stroke="#E7C55A" stroke-width="1.2"/>
 <text x="911" y="160" font-size="13" fill="#9AA0A6">rows 12,288 to 15,999</text>
-<text x="911" y="186" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">min 10, max 22, a NULL</text>
+<text x="911" y="186" font-size="13" fill="#E8E8E8" font-family="Menlo, Consolas, monospace">min 31, max 40, a NULL</text>
 <text x="911" y="222" font-size="16" fill="#E7C55A" font-family="Menlo, Consolas, monospace">SOME</text>
-<text x="911" y="250" font-size="13" fill="#E8E8E8">none passes, but a NULL</text>
-<text x="911" y="272" font-size="13" fill="#E8E8E8">must be kept: compared</text>
+<text x="911" y="250" font-size="13" fill="#E8E8E8">all pass but a NULL:</text>
+<text x="911" y="272" font-size="13" fill="#E8E8E8">each row is compared</text>
 <text x="40" y="326" font-size="13" fill="#9AA0A6">The bounds are read from the block the first time a scan meets it, and kept on the heap as long as the version lives.</text>
 <text x="40" y="376" font-size="13" fill="#9AA0A6" letter-spacing="2">AFTER AN APPEND IN PLACE OF 500 ROWS: 16,500 ROWS</text>
 <rect x="40" y="392" width="224" height="66" rx="8" fill="#1B261D" stroke="#7FC28A" stroke-width="1.2"/>
@@ -48,6 +48,6 @@
 <text x="992" y="418" font-size="13" fill="#E8E8E8">block 4</text>
 <text x="992" y="440" font-size="13" fill="#9AA0A6">new</text>
 <text x="40" y="492" font-size="13" fill="#E8E8E8">Blocks 0 to 2 were whole in the old version and hold the same rows. Block 3 grew, so its old bounds may be wrong.</text>
-<text x="40" y="526" font-size="13" fill="#9AA0A6">A pre-filter may keep a row that fails, never drop one that passes, and keeps every NULL number or time:</text>
-<text x="40" y="548" font-size="13" fill="#9AA0A6">the query's own filter runs after it.</text>
+<text x="40" y="526" font-size="13" fill="#9AA0A6">The scan keeps exactly the rows that pass. A NULL does not pass:</text>
+<text x="40" y="548" font-size="13" fill="#9AA0A6">no filter runs after the scan.</text>
 </svg>

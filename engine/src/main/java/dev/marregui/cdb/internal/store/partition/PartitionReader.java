@@ -169,12 +169,8 @@ public interface PartitionReader {
     }
 
     /**
-     * The pre-filter of a scan over a LONG or TIMESTAMP column: of the offsets {@code sel[0, count)} from {@code from},
-     * ascending, within the chunk {@code [from, from + n)}, keeps in place, in their order, those whose row may satisfy
-     * {@code value op constant}, and returns their count. It may keep a row that fails; it never drops one that holds,
-     * and it keeps every NULL, which the bound of a running operator needs, so the scan's filter, which still runs,
-     * decides and drops those no comparison holds for. A {@code count} of {@code n} offers
-     * every row of the chunk: {@code sel} is then only written, so the caller need not fill it.
+     * {@link #refineLong(int, long, int, int[], int, Compare, long, boolean)} keeping every NULL, which the bound of a
+     * running operator needs.
      */
     default int refineLong(
             final int column,
@@ -185,20 +181,40 @@ public interface PartitionReader {
             final Compare op,
             final long constant
     ) {
+        return refineLong(column, from, n, sel, count, op, constant, true);
+    }
+
+    /**
+     * The filter of a scan over a LONG or TIMESTAMP column: of the offsets {@code sel[0, count)} from {@code from},
+     * ascending, within the chunk {@code [from, from + n)}, keeps in place, in their order, those whose row satisfies
+     * {@code value op constant}, and the NULLs when {@code nulls}, and returns their count. It keeps no other row, so
+     * nothing above the scan has to test the condition again. A {@code count} of {@code n} offers every row of the
+     * chunk: {@code sel} is then only written, so the caller need not fill it.
+     */
+    default int refineLong(
+            final int column,
+            final long from,
+            final int n,
+            final int[] sel,
+            final int count,
+            final Compare op,
+            final long constant,
+            final boolean nulls
+    ) {
         keepAll(sel, n, count);
         final long[] values = new long[count];
         longsAt(column, from, sel, count, values);
         int kept = 0;
         for (int i = 0; i < count; i++) {
             final long v = values[i];
-            if (v == Long.MIN_VALUE || op.holds(Long.compare(v, constant))) {
+            if (v == Long.MIN_VALUE ? nulls : op.holds(Long.compare(v, constant))) {
                 sel[kept++] = sel[i];
             }
         }
         return kept;
     }
 
-    /** {@link #refineLong} for a DOUBLE column, {@link Double#compare} deciding; a NaN (NULL) is kept. */
+    /** {@link #refineDouble(int, long, int, int[], int, Compare, double, boolean)} keeping every NULL. */
     default int refineDouble(
             final int column,
             final long from,
@@ -208,13 +224,30 @@ public interface PartitionReader {
             final Compare op,
             final double constant
     ) {
+        return refineDouble(column, from, n, sel, count, op, constant, true);
+    }
+
+    /**
+     * {@link #refineLong(int, long, int, int[], int, Compare, long, boolean)} for a DOUBLE column, {@link
+     * Double#compare} deciding; a NaN is a NULL.
+     */
+    default int refineDouble(
+            final int column,
+            final long from,
+            final int n,
+            final int[] sel,
+            final int count,
+            final Compare op,
+            final double constant,
+            final boolean nulls
+    ) {
         keepAll(sel, n, count);
         final double[] values = new double[count];
         doublesAt(column, from, sel, count, values);
         int kept = 0;
         for (int i = 0; i < count; i++) {
             final double v = values[i];
-            if (Double.isNaN(v) || op.holds(Double.compare(v, constant))) {
+            if (Double.isNaN(v) ? nulls : op.holds(Double.compare(v, constant))) {
                 sel[kept++] = sel[i];
             }
         }

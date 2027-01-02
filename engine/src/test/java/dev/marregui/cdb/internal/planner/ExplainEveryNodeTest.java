@@ -57,8 +57,7 @@ class ExplainEveryNodeTest {
                 """);
         assertExplains("select x from t where ts >= '2026-01-01' and ts < '2026-01-02' and s = 'a' and x > 2", """
                 Project [x:LONG=$1]
-                  Filter >($1, 2)
-                    Scan t [0, 1, 2, 3] [2026-01-01T00:00:00Z, 2026-01-02T00:00:00Z) terms [$2 = 'a', $1 > 2]
+                  Scan t [0, 1, 2, 3] [2026-01-01T00:00:00Z, 2026-01-02T00:00:00Z) terms [$2 = 'a', $1 > 2]
                 """);
         assertExplains("select x from t where ts < '2026-01-02' or ts > '2026-01-05'", """
                 Project [x:LONG=$1]
@@ -783,11 +782,9 @@ class ExplainEveryNodeTest {
                 Project [s:SYMBOL=$0]
                   Join inner on =($0, $1)
                     Project [s:SYMBOL=$2]
-                      Filter >($1, 1)
-                        Scan t [0, 1, 2, 3] [-inf, +inf) terms [$1 > 1]
+                      Scan t [0, 1, 2, 3] [-inf, +inf) terms [$1 > 1]
                     Project [s:SYMBOL=$2]
-                      Filter >($1, 1)
-                        Scan t [0, 1, 2, 3] [-inf, +inf) terms [$1 > 1]
+                      Scan t [0, 1, 2, 3] [-inf, +inf) terms [$1 > 1]
                 """);
         assertExplains("with w as (select s, max(rnd_double()) n from t group by s) select a.s from w a join w "
                 + "b on a.s = b.s", """
@@ -842,8 +839,7 @@ class ExplainEveryNodeTest {
                   Filter and(>($1, $5), =(1, 1))
                     Join inner on =($2, $6)
                       Scan t [0, 1, 2, 3] [-inf, 2026-01-02T00:00:00Z)
-                      Filter >($1, 1)
-                        Scan t [0, 1, 2, 3] [-inf, +inf) terms [$1 > 1]
+                      Scan t [0, 1, 2, 3] [-inf, +inf) terms [$1 > 1]
                 """);
         assertExplains("select a.x from t a left join t b on a.s = b.s where a.ts < '2026-01-02' and b.x > 1", """
                 Project [x:LONG=$1]
