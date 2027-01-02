@@ -10,6 +10,8 @@ assertj = "3.27.7"
 archunit = "1.5.1"
 # cdb's model checks of its destructive statements against the store's snapshots
 lincheck = "3.7"
+# the harness of the benchmarks of single packages, in the module bench alone
+jmh = "1.37"
 # the reference engine cdb's generated SQL statements are compared with
 duckdb = "2.0.1.0"
 parquet = "1.18.2"
@@ -27,6 +29,8 @@ junit-launcher = { module = "org.junit.platform:junit-platform-launcher" }
 assertj = { module = "org.assertj:assertj-core", version.ref = "assertj" }
 archunit = { module = "com.tngtech.archunit:archunit-junit5", version.ref = "archunit" }
 lincheck = { module = "org.jetbrains.lincheck:lincheck", version.ref = "lincheck" }
+jmh-core = { module = "org.openjdk.jmh:jmh-core", version.ref = "jmh" }
+jmh-processor = { module = "org.openjdk.jmh:jmh-generator-annprocess", version.ref = "jmh" }
 aircompressor = { module = "io.airlift:aircompressor", version.ref = "aircompressor" }
 duckdb-jdbc = { module = "org.duckdb:duckdb_jdbc", version.ref = "duckdb" }
 parquet-hadoop = { module = "org.apache.parquet:parquet-hadoop", version.ref = "parquet" }

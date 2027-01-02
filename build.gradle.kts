@@ -197,7 +197,8 @@ tasks.register<JacocoReport>("coverageReport") {
     description = "Reports the coverage of all modules from the execution data the test tasks left"
     val data = fileTree((findProperty("coverageData") ?: rootDir).toString()) { include("**/build/jacoco/*.exec") }
     executionData(data)
-    subprojects.forEach { module ->
+    // the benchmarks are no part of cdb, and no test runs them
+    subprojects.filter { it.name != "bench" }.forEach { module ->
         val main = provider { module.extensions.getByType<SourceSetContainer>()["main"] }
         sourceDirectories.from(main.map { it.java.sourceDirectories })
         classDirectories.from(main.map { it.output.classesDirs })
