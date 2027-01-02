@@ -94,8 +94,10 @@ Every open bracket is a Java method calling itself again, and a thread's stack i
 `deeper()` and stops at 256 levels (`MAX_DEPTH`): "cannot parse an expression nested or chained past the depth limit".
 Each operator of a long chain counts too, `a + b + c + …`, because a chain is a deep tree, and so does each `EXPLAIN` in
 front of a statement. An operator stands above everything the chain has so far, so `((a + b) + c) + d` and `a * b + c`
-count all their operators, while two long operands side by side count only as the deeper one. The planner walks the tree
-in the same way later, so this one limit protects it as well.
+count all their operators, while two long operands side by side count only as the deeper one. A `WITH` query counts
+where its name is read, as if it stood there in brackets (`readTable`): in `WITH a AS (…), b AS (SELECT * FROM a), …` each
+one is a level deeper than the one it reads. The planner walks the tree in the same way later, and goes from a name into
+its `WITH` query, so this one limit protects it as well.
 
 ### 2.5 The tree
 

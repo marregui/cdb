@@ -1422,7 +1422,7 @@ silence.
 | Prepared statements and portals on one PostgreSQL wire connection, together: the characters of their texts, and 4 bytes for a parameter's type, 16 for its place, and 128 and its bytes for one sent without a type | 33,554,432 | SQLSTATE `54000`; close some of them |
 | The same of all PostgreSQL wire connections together | a quarter of the Java heap, at least 33,554,432 | SQLSTATE `53200` |
 | A statement's text with its parameters in it | 16,777,216 characters | HTTP `400`; PostgreSQL wire SQLSTATE `42000` |
-| Nesting of expressions, operator chains and subqueries | 256 levels | the statement is refused |
+| Nesting of expressions, operator chains, subqueries and `WITH` queries that read one another | 256 levels | the statement is refused |
 | Tables in one data root, materialised views included | 1,000 | `CREATE TABLE` and `CREATE MATERIALIZED VIEW` are refused |
 | Time ranges to compute in one materialised view, for each table it reads | 1,024; ranges of dropped rows have no bound | the two nearest join, so more is computed again than changed |
 | Columns in one table | 1,024 | the statement is refused |

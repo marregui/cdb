@@ -14,7 +14,7 @@ class SqlCountsTest {
 
     private static final ThreadMXBean THREADS = (ThreadMXBean) ManagementFactory.getThreadMXBean();
 
-    /// A parse takes heap for its tokens and its tree. Code not yet compiled, as it is here, takes 17,320, 252,904 and
+    /// A parse takes heap for its tokens and its tree. Code not yet compiled, as it is here, takes 17,560, 252,904 and
     /// 16,632 bytes, and one object of 16 bytes more per token brings it over each limit. Once compiled it takes less.
     @ParameterizedTest
     @CsvSource({"DASHBOARD, 18500", "INSERT, 270000", "JSON, 16900"})
