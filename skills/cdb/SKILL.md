@@ -5,7 +5,7 @@ description: >
   a table, load rows, read results over HTTP, the PostgreSQL wire or Python, or start a server. cdb's SQL looks like
   PostgreSQL's and QuestDB's and is neither: statements that both would run are refused, so read this before the first query.
 metadata:
-  version: "1.16"
+  version: "1.17"
 ---
 
 # cdb
@@ -13,10 +13,10 @@ metadata:
 cdb is a time-series database in one Java 25 jar. It keeps each table in time order, cut into partitions. Its SQL has
 `SAMPLE BY`, `LATEST ON` and `ASOF JOIN`, and a `JSON` type with its own functions.
 
-**This page describes cdb 1.16.** `SELECT version()` over the PostgreSQL wire names the server's release. When it is
+**This page describes cdb 1.17.** `SELECT version()` over the PostgreSQL wire names the server's release. When it is
 newer, tell the user once that this skill is older than their server, and read the
 [release notes](https://github.com/marregui/cdb/releases) for what is new. When it is older, a statement here can be
-refused: [which feature needs which release](https://github.com/marregui/cdb/blob/main/docs/upgrading.md).
+refused or, with `NULL` and rounding, answer otherwise: [what each release changed](https://github.com/marregui/cdb/blob/main/docs/upgrading.md).
 
 **When a statement is refused,** the error names the word and its position, or the function it does not know. Look for
 the form in [section 2](#2-what-cdb-refuses) before you try another spelling. `EXPLAIN <statement>` checks a statement

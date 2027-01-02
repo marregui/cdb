@@ -42,7 +42,6 @@ REFUSED = {
     "SELECT r.ts FROM rooms r JOIN settings s USING (room)": "found=USING",
     "SELECT r.ts FROM rooms r CROSS JOIN LATERAL (SELECT target FROM settings s WHERE s.room = r.room) x":
         "found=SELECT",
-    "SELECT ts FROM rooms LIMIT 5 OFFSET 10": "found=OFFSET",
     "SELECT ts FROM rooms WHERE ts > now() - INTERVAL '1 hour'": "found=1 hour",
     "SELECT CURRENT_TIMESTAMP": "column=CURRENT_TIMESTAMP",
     "SELECT TIMESTAMP '2026-06-01'": "found=2026-06-01",
@@ -53,7 +52,6 @@ REFUSED = {
     "SELECT date_part('hour', ts) FROM rooms": "function=date_part",
     "SELECT ts AT TIME ZONE 'Europe/Madrid' FROM rooms": "found=TIME",
     "SELECT to_timezone(ts, 'Europe/Madrid') FROM rooms": "function=to_timezone",
-    "SELECT ts FROM rooms ORDER BY temp DESC NULLS LAST": "found=NULLS",
     "INSERT INTO settings VALUES (now(), 'hall', 1.0) ON CONFLICT DO NOTHING": "found=ON",
     "UPDATE rooms SET temp = s.target FROM settings s WHERE s.room = rooms.room": "found=FROM",
     "SELECT * FROM generate_series(1, 3)": "function=generate_series",
@@ -92,6 +90,10 @@ TAKEN = (
     "SELECT timestamp_floor('w', ts) AS w, avg(temp) FROM rooms GROUP BY w",
     "SELECT ts FROM rooms ORDER BY ts LIMIT 2, 5",
     "SELECT ts FROM rooms LIMIT -5",
+    "SELECT ts FROM rooms LIMIT 5 OFFSET 10",
+    "SELECT ts FROM rooms ORDER BY temp DESC NULLS LAST",
+    "SELECT ts, floor(temp)::LONG, concat(room, 'a') FROM rooms WHERE temp IS DISTINCT FROM 20 "
+    "AND (people > 2) IS NOT TRUE",
     "SELECT datediff('m', ts, now()), date_trunc('month', ts), hour(ts), to_str(ts, 'yyyy-MM-dd HH:mm') FROM rooms",
     "SELECT timestamp_floor('15m', ts), dateadd('h', -1, ts), to_str(ts, 'dd') FROM rooms",
     "SELECT r.ts, s.target FROM rooms r ASOF JOIN settings s ON (room) TOLERANCE 1h",
