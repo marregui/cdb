@@ -1,0 +1,76 @@
+# The benchmarks of cdb's packages (bench/README.md) on two builds of the engine, run in turn on one machine. A change is
+# compared with the commit before it, and every night main with the latest release. It reports and refuses nothing: a
+# slower benchmark is a warning and a line of the run's summary. Only a build or a benchmark that fails is red.
+name: perf
+on:
+  push:
+    branches: [main]
+    paths: &paths
+      - 'bench/**'
+      - 'tools/perf/**'
+      - '.github/workflows/perf.yml'
+      # the packages that have benchmarks
+      - 'engine/src/main/java/dev/marregui/cdb/internal/store/wal/**'
+  pull_request:
+    paths: *paths
+  schedule:
+    - cron: '47 3 * * *'
+  workflow_dispatch:
+    inputs:
+      base:
+        description: The commit to compare with; empty for the latest release
+        required: false
+      machines:
+        description: The machines to run it on, each on its own, as a JSON list
+        default: '[1]'
+permissions:
+  contents: read
+jobs:
+  perf:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: ${{ fromJSON(inputs.machines || '[1]') }}
+    env:
+      BASE: ${{ inputs.base || github.event.pull_request.base.sha || github.event.before }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 25
+      - uses: gradle/actions/setup-gradle@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: ./gradlew :bench:benchFolder
+      - run: python -I tools/perf/perf.py names
+      - name: Compare
+        run: |
+          if [ -z "$BASE" ]; then
+            tag=$(gh release view --json tagName --jq .tagName)
+            gh release download "$tag" --pattern "cdb-engine-${tag#v}.jar" --dir build/perf
+            BASE=build/perf/cdb-engine-${tag#v}.jar
+          fi
+          {
+            echo "\`$GITHUB_SHA\` compared with \`$BASE\`, on $(nproc) cores of $(lscpu | sed -n 's/^Model name: *//p')."
+            echo
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          code=0
+          python -I tools/perf/perf.py compare "$BASE" bench/build/perf/engine.jar --json perf.json > table.md || code=$?
+          tee -a "$GITHUB_STEP_SUMMARY" < table.md
+          if [ "$code" -eq 1 ]; then
+            echo "::warning::a benchmark is slower than on $BASE; the run's summary says which"
+          elif [ "$code" -ne 0 ]; then
+            exit "$code"
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: perf-${{ matrix.machine }}
+          path: perf.json

@@ -7,7 +7,8 @@
 This page covers what you need to develop cdb, how to build and release it, and the rules for code and documentation.
 cdb is a Gradle build of three modules on JDK 25: `engine`, `parquet` and `server`, packed into one runnable jar. What
 each holds is in [cdb internals §2](modules/cdb.md#2-what-it-offers), and its runtime libraries in
-[§7](modules/cdb.md#7-dependencies-allowed).
+[§7](modules/cdb.md#7-dependencies-allowed). A fourth module, [`bench`](../bench/README.md), measures single packages
+of the engine and is in no release.
 
 ## 1. Prerequisites
 
@@ -15,7 +16,7 @@ each holds is in [cdb internals §2](modules/cdb.md#2-what-it-offers), and its r
 |---|---|
 | JDK | 25 (`release = 25`) |
 | Gradle | the wrapper, `./gradlew` |
-| Python | 3.13 or newer, for the client in `python/` and the tools in `tools/bench`, `tools/coverage`, `tools/docs`, `tools/mutate` and `tools/postgres` |
+| Python | 3.13 or newer, for the client in `python/` and the tools in `tools/bench`, `tools/coverage`, `tools/docs`, `tools/mutate`, `tools/perf` and `tools/postgres` |
 | OS | macOS or Linux (CI runs both) |
 
 ## 2. Gradle tasks
@@ -30,6 +31,7 @@ each holds is in [cdb internals §2](modules/cdb.md#2-what-it-offers), and its r
 | `./gradlew shadowJar` | the runnable jar, `build/libs/cdb-<version>.jar`, with its runtime libraries bundled |
 | `./gradlew assemble` | the runnable jar, and each module's `cdb-<module>-<version>.jar` in `<module>/build/libs/`. The `parquet` jar needs the [runtime libraries](modules/cdb.md#7-dependencies-allowed) on the classpath |
 | `./gradlew serve -Proot=<folder> -Pport=9100 [-PpgPort=8813] [-Pbind=<address>]` | runs `CdbServe` on a folder, without secrets ([cdb §2](cdb.md#2-run-it)) |
+| `./gradlew :bench:benchFolder` | the benchmarks of single packages and what they need, in `bench/build/perf`, for `tools/perf/perf.py` ([bench](../bench/README.md)) |
 | `./gradlew javadoc` | the API documentation |
 
 Every jar carries `Implementation-Version` in the manifest. `SELECT version()` over the PostgreSQL wire reads it. A
@@ -44,6 +46,7 @@ local build uses `0.0.0-SNAPSHOT` unless you pass `-Pversion=<v>`. See the runna
 | `.github/workflows/bench.yml` | by hand | the benchmark, `tools/bench/bench.sh`, on two Ubuntu machines, as GitHub's are not alike; it measures the released cdb, or with `build` the commit's own. The tables go to the run's summary, the raw measurements to its artifact |
 | `.github/workflows/formula.yml` | a change to `Formula/` | on Ubuntu and macOS, installs the [Homebrew formula](../Formula/cdb-server.rb), starts its server, writes a row and reads it back |
 | `.github/workflows/nightly.yml` | every night, or by hand | the full power-cut suite (`CDB_POWERCUT_FULL=true`), 300 seconds of [the soak](soak.md) on the commit's jar, and cdb beside PostgreSQL 18.6: `tools/postgres/answers.py check` asks PostgreSQL again what `PostgresAnswersTest` compares cdb with, and 4,000 random statements are asked of both; each on a new seed; the run's summary records the seed and the command that replays it |
+| `.github/workflows/perf.yml` | a push to `main` or a pull request that changes a package with benchmarks, `bench` or `tools/perf`; every night; by hand | `tools/perf/perf.py compare`: the [benchmarks of single packages](../bench/README.md) on two builds of the engine in turn, the change against the commit before it, and at night `main` against the latest release. A slower benchmark is a warning and a line in the run's summary; it does not fail the run |
 | `.github/workflows/release.yml` | a tag `v<version>` | on an Intel and on an ARM machine, `./gradlew assemble -Pversion=<version>` and an image of the same commit, and `tools/release/rehearse.sh` on both; then the image `ghcr.io/marregui/cdb:<version>` for the two, also tagged `latest` when no release has a higher version and its own holds no hyphen, and a GitHub release with the runnable `cdb-<version>.jar`, its `SHA256SUMS`, the three modules' jars with theirs, `SHA256SUMS.modules`, and the text of `docs/releases/v<version>.md` |
 
 The Python client's tests start the newest runnable jar in `build/libs`, or the one `CDB_JAR` names:
@@ -191,7 +194,7 @@ teaches the idea behind what it describes. [docs/README.md](README.md) is the en
 | Examples in order | The examples of a page that is read in order are run in that order on an empty server, and give the answers the page shows. So are those of the pages a reader meets before it: two pages of one path use different table names. |
 | Figures name their build | A time, a size or a count that was measured says on which release, or which build, and on what machine. |
 | Features name their release | The pages describe `main`. A feature that the latest release lacks says from which release on it works, and what an older one does with it. |
-| Where files sit | Every page but the root `README.md` sits in `docs/`. The folders are `modules/` (the internals as a whole), `packages/` (one page per package), `images/`, `adr/` and `releases/`. |
+| Where files sit | Every page but the root `README.md` sits in `docs/`, or beside the code it is about: `bench/README.md`, `tools/mutate/README.md`, the example's page, and a package's `CONTRACT.md`, which states for whoever rebuilds the package what its page teaches. The folders are `modules/` (the internals as a whole), `packages/` (one page per package), `images/`, `adr/` and `releases/`. |
 | Decisions | One record per decision in `adr/`, dated, with who decided. [adr/README.md](adr/README.md) is the index. Records 0001 to 0014 were written while cdb lived in comando and keep that context. |
 
 ### 5.1 Pictures
@@ -246,6 +249,7 @@ becomes a link.
 | JSON examples, schema validation and changes, JSON path and array predicate behaviour | [JSON in cdb](json.md) |
 | the Python client: installing it, reading results, DataFrame tools, Arrow types, errors | [cdb from Python](python.md) |
 | cdb inside comando: folders, ports, secrets; the tables of a coding harness's events | [cdb inside comando](comando.md) |
+| how single packages are measured, with which loads | [bench](../bench/README.md) |
 | the load one server is measured under, how to run it, its numbers, sizing a node | [the soak](soak.md) |
 | the engine's internals: packages, a query's path, a commit's path, threads, the server, dependencies, tests | [cdb internals](modules/cdb.md) |
 | how one package works: its classes, its rules, where to change it | the package's page, from [cdb internals §2](modules/cdb.md#2-what-it-offers) |
