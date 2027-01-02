@@ -29,6 +29,10 @@ final class AggTable {
     // run would cost more than the per-row loop it replaces (not measured)
     private static final int MIN_MEAN_RUN = 4;
 
+    // a partial up to this size is small, as one of a thousand groups and two aggregates is: the workers may then leave
+    // more of them waiting for the merge, 45 and so 6 MiB at most on 12 cores. Set for that bound, not tuned
+    private static final long SMALL_PARTIAL_BYTES = 128L << 10;
+
     // the most frames the groups are shared out in when their results are worked out: several per thread, so a share
     // of large groups does not leave the others waiting; a sizing hint, not measured
     private static final int SETTLE_SHARES = 256;
@@ -274,7 +278,8 @@ final class AggTable {
             final IntFunction<AggTable> work,
             final IntFunction<AggTable> again
     ) {
-        try (final Job<AggTable> job = ctx.pool().submit(frames, work, ctx)) {
+        try (final Job<AggTable> job = ctx.pool().submit(frames, work, ctx,
+                made -> made != null && made.heapBytes() <= SMALL_PARTIAL_BYTES)) {
             for (int frame = 0; frame < job.frames(); frame++) {
                 final AggTable made = job.await(frame);
                 final AggTable partial = made == null ? again.apply(frame) : made;

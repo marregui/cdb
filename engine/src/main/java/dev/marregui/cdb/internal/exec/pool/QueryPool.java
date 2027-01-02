@@ -11,6 +11,7 @@ import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.LockSupport;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.IntFunction;
+import java.util.function.Predicate;
 
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.internal.vector.QueryMemory;
@@ -31,6 +32,10 @@ public final class QueryPool implements AutoCloseable {
     // flight, so four per request; a job that finds the queue full is not offered again and runs its frames on its
     // consumer; not measured
     static final int MAX_JOBS = 256;
+    // the frames per worker a job of small results may run past the last one awaited: with one, a frame on a slow core
+    // keeps the others waiting. The average of 10 million rows on 8 fast and 4 slow cores (macOS, 2027-01-02) took
+    // 1.83 ms with 1, 1.46 with 2, 1.27 with 4, and no less with 8 or 32
+    private static final int SMALL_AHEAD = 4;
     // the longest an idle worker parks: a bound, not a poll, as every submit and the close signal it
     private static final long IDLE_WAIT_NANOS = TimeUnit.SECONDS.toNanos(1L);
     // the close waits this long for a frame in flight on a worker: as the store's applier
@@ -107,10 +112,25 @@ public final class QueryPool implements AutoCloseable {
      * checked before each frame starts. The caller closes the job.
      */
     public <P> Job<P> submit(final int frames, final IntFunction<P> work, final QueryContext ctx) {
+        return submit(frames, work, ctx, _ -> false);
+    }
+
+    /**
+     * {@link #submit(int, IntFunction, QueryContext)} whose workers run {@value #SMALL_AHEAD} frames each past the last
+     * one awaited, in place of one, until a frame's result is not {@code small}: then one again, to the job's end. The
+     * thread that ran the frame asks, before it takes another, so the results that are not small and wait for the
+     * consumer are no more than without this.
+     */
+    public <P> Job<P> submit(
+            final int frames,
+            final IntFunction<P> work,
+            final QueryContext ctx,
+            final Predicate<P> small
+    ) {
         if (frames < 0) {
             throw new IllegalArgumentException("refuse negative frame count [frames=" + frames + ']');
         }
-        final PoolJob<P> job = new PoolJob<>(this, frames, work, ctx);
+        final PoolJob<P> job = new PoolJob<>(this, frames, work, ctx, small);
         if (threads > 0 && frames > 0) {
             offer(job);
         }
@@ -303,9 +323,11 @@ public final class QueryPool implements AutoCloseable {
         // only frames below it plus the window, so the partials held ahead of the merge stay bounded
         private volatile int awaited;
         // how many frames workers may run past the last one awaited: one per worker and one more, so every worker
-        // has a frame while the consumer merges; it bounds the partials held ahead of the merge, an exchange's pages
-        // included; set by the design, not measured
-        private final int window;
+        // has a frame while the consumer merges, and more while the results are small; it bounds the partials held
+        // ahead of the merge, an exchange's pages included. Lowered once, by the runner of a frame whose result is not
+        // small, read by the workers
+        private volatile int window;
+        private final Predicate<P> small;
         // the frames entered and not yet left, through RUNNING by their runners; read by close
         private volatile int running;
         // the consumer while it parks for a frame or for the close, else null: written by the consumer, read by the
@@ -323,14 +345,21 @@ public final class QueryPool implements AutoCloseable {
             }
         }
 
-        PoolJob(final QueryPool pool, final int frames, final IntFunction<P> work, final QueryContext ctx) {
+        PoolJob(
+                final QueryPool pool,
+                final int frames,
+                final IntFunction<P> work,
+                final QueryContext ctx,
+                final Predicate<P> small
+        ) {
             this.pool = pool;
             this.frames = frames;
             this.work = work;
             this.ctx = ctx;
             this.results = new Object[frames];
             this.states = new int[frames];
-            this.window = pool.threads + 1;
+            this.small = small;
+            this.window = (int) Math.min(frames, (long) pool.threads * SMALL_AHEAD + 1L);
         }
 
         @Override
@@ -432,7 +461,11 @@ public final class QueryPool implements AutoCloseable {
         void run(final int frame) {
             try {
                 ctx.check();
-                results[frame] = memory.within(() -> work.apply(frame));
+                final P made = memory.within(() -> work.apply(frame));
+                if (!small.test(made)) {
+                    window = pool.threads + 1;
+                }
+                results[frame] = made;
                 // the result before the state: whoever reads DONE reads the result
                 STATE.setVolatile(states, frame, DONE);
             } catch (final Throwable t) {

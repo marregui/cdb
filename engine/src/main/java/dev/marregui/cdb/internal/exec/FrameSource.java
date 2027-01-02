@@ -292,6 +292,20 @@ public final class FrameSource implements AutoCloseable, FrameInput {
         return chain(segment, frames.isEmpty() ? new Frames.Frame(0, 0, 0) : frames.get(frame));
     }
 
+    /**
+     * {@link #open} for a reader that takes of output column {@code timestamp}, one that {@link #risesByRow}, only the
+     * bucket of {@code strideMicros} microseconds, above 0, each row is in, and reads it at the first and the last row
+     * of a page: where the whole page is in one bucket, the values between them may be unset, and those two may be
+     * another row's of that bucket. The pages hold the rows {@link #open}'s hold, so a sum that is rounded page by page
+     * is the same.
+     */
+    Cursor openBuckets(final int frame, final int timestamp, final long strideMicros) {
+        if (segment != scan || !scan.terms().isEmpty() || bound != null || frames.isEmpty()) {
+            return open(frame);
+        }
+        return new ScanCursor(scan, reader, reads.get(scan), frames.get(frame), timestamp, strideMicros);
+    }
+
     /** Per-frame work on the context's pool: frame {@code i}'s partial is {@code work.apply(i)}. */
     public <P> Job<P> submit(final IntFunction<P> work) {
         return ctx.pool().submit(frames(), work, ctx);
