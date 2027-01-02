@@ -2,7 +2,7 @@
 """Compares two builds of the engine by the benchmarks of its packages, and checks the contracts that name them.
 
 Usage: tools/perf/perf.py compare <base> <head> [--folder <folder>] [--only <regex>] [--rounds <n>]
-                                  [--threshold <share>] [--json <file>]
+                                  [--threshold <share>] [--since <commit>] [--json <file>]
        tools/perf/perf.py names [--folder <folder>]
 
 The folder is the one `./gradlew :bench:benchFolder` fills, bench/build/perf unless given. A build is a jar of the
@@ -14,9 +14,15 @@ ratio head/base of each round: a benchmark is slower when the median ratio is ov
 says otherwise. A slower one is run again, and is reported as slower only when the second run agrees. Files are written
 to memory: /dev/shm, or on macOS a RAM disk that is there while the command runs.
 
+A commit accepts a slowdown with a line of its message, `Slower: <benchmark> <ratio> <reason>`, the benchmark as the
+table names it. With --since, the lines of the commits after that one, up to the head, count: a benchmark they name may
+be slower up to the ratio, or up to the product when several name it. A line without this form accepts nothing, and is
+named on stderr.
+
 names checks that the CONTRACT.md of a package names every benchmark of the package, and none that does not exist.
 
-Exit codes: 0 nothing is slower or misnamed, 1 something is, 2 a build or a benchmark failed or an argument is wrong.
+Exit codes: 0 nothing is misnamed, or slower without being accepted, 1 something is, 2 a build or a benchmark
+failed or an argument is wrong.
 """
 
 import argparse
@@ -42,6 +48,8 @@ SOURCES = "engine/src/main/java"
 BENCHMARK = re.compile(r"`(\w+Benchmark\.\w+)`")
 # what every package's name starts with, left out of the table
 PACKAGE = re.compile(r"^dev\.marregui\.cdb\.")
+SLOWER = re.compile(r"^Slower:(.*)$", re.MULTILINE)
+ACCEPTED = re.compile(r"\s*(\S+Benchmark\.\w+)\s+(\d+(?:\.\d+)?)\s+\S.*")
 ROUNDS = 5
 THRESHOLD = 0.10
 # a run of one benchmark ends within 20 s, and the build of an engine within two minutes: ten minutes are a hang
@@ -90,10 +98,14 @@ class Runner:
         """Every benchmark of the folder, by its full name."""
         return [line for line in self._jmh(engine, "-l").splitlines() if line.startswith("dev.marregui.")]
 
-    def measure(self, files: Path, engine: Path, name: str) -> dict[str, float]:
-        """The mean time of the benchmark for each set of its parameters; empty when it does not run on the engine."""
+    def measure(self, files: Path, head: Path, engine: Path, name: str) -> dict[str, float]:
+        """The mean time of the benchmark for each set of its parameters, without those that fail on the engine.
+
+        PerfError when one fails and the engine is `head`: the base may lack what a new benchmark calls.
+        """
         self.report.unlink(missing_ok=True)
         self._jmh(engine, f"^{re.escape(name)}$", "-rf", "json", "-rff", str(self.report),
+                  "-foe", str(engine == head).lower(),
                   "-jvmArgsAppend", f"{self.fork_options} -Djava.io.tmpdir={files}")
         if not self.report.is_file() or not self.report.stat().st_size:
             return {}
@@ -176,8 +188,29 @@ def confirmed(measure: Measure, base: Path, head: Path, results: Sequence[Result
             if result.name in suspects and result.slower(threshold)}
 
 
-def table(results: Sequence[Result], slower: Mapping[str, Result]) -> str:
-    """The results as a Markdown table, those of `slower` marked with the ratio of their second run."""
+def accepted(messages: str) -> dict[str, float]:
+    """The ratio up to which each benchmark may be slower, by the name the table gives it, from messages of commits.
+
+    Several for one benchmark multiply, as each was accepted on top of the one before.
+    """
+    found = {}
+    for line in SLOWER.findall(messages):
+        match = ACCEPTED.fullmatch(line)
+        if not match:
+            print(f"accepts nothing, not `Slower: <benchmark> <ratio> <reason>`: Slower:{line}", file=sys.stderr)
+            continue
+        found[match[1]] = float(match[2]) * found.get(match[1], 1.0)
+    return found
+
+
+def refused(slower: Mapping[str, Result], limits: Mapping[str, float]) -> list[str]:
+    """The names of the slower results that no limit accepts."""
+    return [name for name, again in slower.items()
+            if median(again.ratios) > limits.get(PACKAGE.sub("", name).split(" ")[0], 0.0)]
+
+
+def table(results: Sequence[Result], slower: Mapping[str, Result], wrong: Sequence[str]) -> str:
+    """The results as a Markdown table, those of `slower` with the ratio of their second run, accepted or in `wrong`."""
     lines = ["| Benchmark | Base, ns | Head, ns | Ratio | Rounds from, to | |", "|---|---:|---:|---:|---|---|"]
     for result in results:
         name = PACKAGE.sub("", result.name)
@@ -187,7 +220,9 @@ def table(results: Sequence[Result], slower: Mapping[str, Result]) -> str:
             lines.append(f"| {name} | | {head} | | | new |")
             continue
         again = slower.get(result.name)
-        verdict = f"**slower**, {median(again.ratios):.3f} when run again" if again else ""
+        verdict = f"{median(again.ratios):.3f} when run again" if again else ""
+        if again:
+            verdict = f"**slower**, {verdict}" if result.name in wrong else f"slower, accepted, {verdict}"
         lines.append(f"| {name} | {median(result.base):,.1f} | {head} | {median(ratios):.3f} "
                      f"| {min(ratios):.3f}, {max(ratios):.3f} | {verdict} |")
     return "\n".join(lines)
@@ -232,23 +267,29 @@ def engine_jar(build: str, checkout: Path) -> Path:
 
 
 def compare_builds(arguments: argparse.Namespace, runner: Runner, work: Path) -> int:
-    """Compares the two builds, prints the table and writes the times when asked; 1 when a benchmark is slower."""
+    """Compares the two builds, prints the table and writes the times when asked; 1 when one is slower, not accepted."""
     # copies, so that a build compared with itself still has two sides, and a build meanwhile changes neither
     base = Path(shutil.copy(engine_jar(arguments.base, CHECKOUT), work / "base.jar"))
     head = Path(shutil.copy(engine_jar(arguments.head, CHECKOUT), work / "head.jar"))
     names = [name for name in runner.names(head) if re.search(arguments.only, name)]
     if not names:
         raise PerfError(f"no benchmark matches {arguments.only}")
+    # a jar says nothing of its commit, and is then the checkout's
+    until = "HEAD" if arguments.head.endswith(".jar") else arguments.head
+    messages = run(["git", "log", "--format=%B", f"{arguments.since}..{until}"], CHECKOUT) if arguments.since else ""
+    limits = accepted(messages)
     with memory_folder(work) as files:
-        measure = partial(runner.measure, files)
+        measure = partial(runner.measure, files, head)
         results = compare(measure, base, head, names, arguments.rounds)
         slower = confirmed(measure, base, head, results, names, arguments.threshold)
-    print(table(results, slower))
+    wrong = refused(slower, limits)
+    print(table(results, slower, wrong))
     if arguments.json:
-        rows = [{"name": result.name, "base": result.base, "head": result.head, "slower": result.name in slower}
+        rows = [{"name": result.name, "base": result.base, "head": result.head, "slower": result.name in slower,
+                 "refused": result.name in wrong}
                 for result in results]
         arguments.json.write_text(json.dumps(rows, indent=1) + "\n", encoding="utf-8")
-    return 1 if slower else 0
+    return 1 if wrong else 0
 
 
 def positive(text: str) -> int:
@@ -278,6 +319,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                             help="how many times each runs (default %(default)s)")
     comparison.add_argument("--threshold", type=float, default=THRESHOLD,
                             help="the share by which a slower one is slower (default %(default)s)")
+    comparison.add_argument("--since", help="accept what the commits after this one accept in their messages")
     comparison.add_argument("--json", type=Path, help="a file for the times of every round")
     names = commands.add_parser("names", help="check that the contracts name the benchmarks")
     for command in (comparison, names):

@@ -510,7 +510,7 @@ The load is rows of six columns, two of them texts: 10,000 in commits of one row
 | Heap that two copies of 10,000 rows take, in bytes (P4) | | 3,376 | 10,000, a byte a row |
 
 **Times** are no limits, as they are the machine's. The limit is the ratio to the build before, on one machine: over
-1.10 is slower. Measured on 2 January 2027 with Temurin 25 and files in memory; the engine is that of commit `4876225`.
+1.10 is slower, and fails the run of `perf.yml` unless a commit accepts it. Measured on 2 January 2027 with Temurin 25 and files in memory; the engine is that of commit `4876225`.
 GitHub's column is the lowest and the highest of its machines, 20 for the log and the arenas, 9 for the blocks.
 
 | Benchmark | Apple M2 Max, ns | GitHub's Linux machines, ns | Per |
@@ -569,7 +569,7 @@ a write is the contract (R14, R34).
 
 | | What is missing |
 |---|---|
-| **G1** | The ratio of section 9 is reported and refuses nothing. No figure for: a log on a device, tables of many or of other columns, `append`, `retract`, `reset` |
+| **G1** | No figure for: a log on a device, tables of many or of other columns, `append`, `retract`, `reset` |
 | **G2** | No test here for: the 2 GB limit (R5), a `force` that starts while a `write` runs (R14; the test holds the log with a drain instead), the refusal of `resetThrough` (R24), `usedBytes` during a write (R34), the scan without a mapping (R36), `clear` (R39), the doubling (R40) |
 | **G3** | The package has not been rebuilt from this file. Until it has, what the file leaves out is unknown |
 

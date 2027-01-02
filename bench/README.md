@@ -11,7 +11,7 @@ seen in that package. It is for whoever changes one. cdb as a whole is measured 
 | What | writes of a file, forces, bytes of heap | nanoseconds per row or per block |
 | Same on every machine | yes, but for the short-lived objects that compiled code leaves out: a limit on heap is set over what code not yet compiled takes | no |
 | Held by | a test, `*CountsTest`, in every `./gradlew build` | `tools/perf/perf.py`, which runs two builds of the engine in turn and judges the ratio |
-| When it is worse | the build fails | the run of [`perf.yml`](../.github/workflows/perf.yml) warns |
+| When it is worse | the build fails | the run of [`perf.yml`](../.github/workflows/perf.yml) fails, unless a commit accepts it ([section 4](#4-accept-a-slowdown)) |
 
 A force is counted and never timed: its time is the device's. A count that a test of the engine already holds is not
 counted again here.
@@ -57,7 +57,21 @@ waiting for a force, whose time is the device's.
 
 A time of one machine is never compared with a time of another.
 
-## 4. Run it
+## 4. Accept a slowdown
+
+A change may cost time for a good reason. Say so in the message of its commit, in a line of its own:
+
+```
+Slower: internal.store.wal.WalBenchmark.write 1.25 a second checksum per record
+```
+
+The line names the benchmark as the table of the run does, without its parameters, then the highest ratio that is fine,
+then the reason. A second slowdown of the same benchmark is accepted on top of the first. A line without this form
+accepts nothing. It holds for every comparison that has the commit between its two builds: the one of the change, and
+each night's until the next release. When the line was forgotten, a later commit can bring it: the run of the change
+stays red, the nights pass.
+
+## 5. Run it
 
 It needs Java 25 and Python 3.13, and takes about five minutes. Leave the machine alone meanwhile.
 
@@ -74,7 +88,7 @@ such as its profilers:
 java -cp 'bench/build/perf/engine.jar:bench/build/perf/lib/*' org.openjdk.jmh.Main WalBenchmark.scan -prof gc
 ```
 
-## 5. Add a package
+## 6. Add a package
 
 1. Put its benchmarks in the package they measure, under `src/main/java`, and let them extend `PackageBenchmark`.
 2. Put the rows or values they use in one `<Package>Load` class, and use it in the counts too.

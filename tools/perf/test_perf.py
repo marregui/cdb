@@ -9,6 +9,9 @@ import argparse
 import sys
 import tempfile
 import unittest
+from argparse import Namespace
+from contextlib import nullcontext
+from unittest import mock
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -54,7 +57,7 @@ class VerdictTest(unittest.TestCase):
     def test_a_benchmark_the_base_lacks_is_new_and_not_slower(self):
         result = perf.Result("ABenchmark.a", (), (100.0,))
         self.assertFalse(result.slower(0.10))
-        self.assertIn("| new |", perf.table([result], {}))
+        self.assertIn("| new |", perf.table([result], {}, []))
 
 
 class CompareTest(unittest.TestCase):
@@ -95,6 +98,75 @@ class CompareTest(unittest.TestCase):
                 found = perf.confirmed(engines.measure, BASE, HEAD, first, names, 0.10)
                 self.assertEqual(set(found), slower)
                 self.assertEqual(len(engines.ran), 2)
+
+
+class AcceptedTest(unittest.TestCase):
+    """accepted and refused: what the messages of commits let pass."""
+
+    NAME = "dev.marregui.cdb.internal.x.XBenchmark.y commitRows=1"
+
+    def refused(self, messages: str) -> list[str]:
+        """The names refused when a benchmark is slower by 1.30."""
+        return perf.refused({self.NAME: perf.Result(self.NAME, (100.0,), (130.0,))}, perf.accepted(messages))
+
+    def test_a_slowdown_passes_up_to_the_ratio_a_commit_accepts(self):
+        cases = (
+            ("no line", "Faster scans\n", [self.NAME]),
+            ("accepted", "Checks more\n\nSlower: internal.x.XBenchmark.y 1.35 a second checksum\n", []),
+            ("accepted less", "Slower: internal.x.XBenchmark.y 1.20 a second checksum\n", [self.NAME]),
+            ("another benchmark", "Slower: internal.x.XBenchmark.z 1.35 a second checksum\n", [self.NAME]),
+            ("another package", "Slower: internal.q.XBenchmark.y 1.35 a second checksum\n", [self.NAME]),
+            ("two accepted one after the other",
+             "Slower: internal.x.XBenchmark.y 1.20 a\nSlower: internal.x.XBenchmark.y 1.10 b\n", []),
+        )
+        for name, messages, wrong in cases:
+            with self.subTest(name):
+                self.assertEqual(self.refused(messages), wrong)
+
+    def test_a_line_without_the_form_accepts_nothing_and_stops_nothing(self):
+        for line in ("Slower: internal.x.XBenchmark.y", "Slower: internal.x.XBenchmark.y 1.35", "Slower: all 1.35 why"):
+            with self.subTest(line):
+                self.assertEqual(perf.accepted(f"{line}\nSlower: internal.x.XBenchmark.z 2 why"),
+                                 {"internal.x.XBenchmark.z": 2.0})
+
+    def test_the_table_says_which_slowdown_is_accepted(self):
+        slower = {self.NAME: perf.Result(self.NAME, (100.0,), (130.0,))}
+        self.assertIn("**slower**", perf.table(list(slower.values()), slower, [self.NAME]))
+        self.assertIn("slower, accepted", perf.table(list(slower.values()), slower, []))
+
+
+class CompareBuildsTest(unittest.TestCase):
+    """compare_builds: its exit code, and the commits whose messages it reads."""
+
+    NAME = "dev.marregui.cdb.internal.x.XBenchmark.y"
+
+    def exit_code(self, head: str, nanos: float, messages: str) -> tuple[int, list[str]]:
+        """The exit code for a head of this time against a base of 100 ns, and the command that read the messages."""
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        work = Path(temporary.name)
+        jar = work / "engine.jar"
+        jar.write_bytes(b"")
+        runner = mock.Mock()
+        runner.names.return_value = [self.NAME]
+        runner.measure.side_effect = lambda files, judged, engine, name: {name: nanos if engine == judged else 100.0}
+        arguments = Namespace(base="v1", head=head, only="", rounds=1, threshold=0.10, since="v1", json=None)
+        with (mock.patch.object(perf, "engine_jar", return_value=jar), mock.patch.object(perf, "run") as run,
+              mock.patch.object(perf, "memory_folder", return_value=nullcontext(work))):
+            run.return_value = messages
+            return perf.compare_builds(arguments, runner, work), run.call_args.args[0]
+
+    def test_only_a_slowdown_nobody_accepted_fails(self):
+        line = "Slower: internal.x.XBenchmark.y 1.35 a second checksum"
+        cases = (("same", 100.0, "", 0), ("slower", 130.0, "", 1), ("accepted", 130.0, line, 0))
+        for name, nanos, messages, code in cases:
+            with self.subTest(name):
+                self.assertEqual(self.exit_code("head.jar", nanos, messages)[0], code)
+
+    def test_reads_the_messages_from_since_to_the_head(self):
+        for head, commits in (("head.jar", "v1..HEAD"), ("v2", "v1..v2")):
+            with self.subTest(head):
+                self.assertEqual(self.exit_code(head, 100.0, "")[1][-1], commits)
 
 
 class ReportTest(unittest.TestCase):

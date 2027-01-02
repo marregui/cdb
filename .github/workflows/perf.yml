@@ -1,6 +1,6 @@
 # The benchmarks of cdb's packages (bench/README.md) on two builds of the engine, run in turn on one machine. A change is
-# compared with the commit before it, and every night main with the latest release. It reports and refuses nothing: a
-# slower benchmark is a warning and a line of the run's summary. Only a build or a benchmark that fails is red.
+# compared with the commit before it, and every night main with the latest release. A slower benchmark fails the run,
+# unless a commit in between accepts it (bench/README.md, section 4). The run's summary shows every ratio.
 name: perf
 on:
   push:
@@ -52,23 +52,25 @@ jobs:
       - run: python -I tools/perf/perf.py names
       - name: Compare
         run: |
+          SINCE=$BASE
           if [ -z "$BASE" ]; then
             tag=$(gh release view --json tagName --jq .tagName)
             gh release download "$tag" --pattern "cdb-engine-${tag#v}.jar" --dir build/perf
             BASE=build/perf/cdb-engine-${tag#v}.jar
+            SINCE=$tag
           fi
           {
             echo "\`$GITHUB_SHA\` compared with \`$BASE\`, on $(nproc) cores of $(lscpu | sed -n 's/^Model name: *//p')."
             echo
           } | tee -a "$GITHUB_STEP_SUMMARY"
           code=0
-          python -I tools/perf/perf.py compare "$BASE" bench/build/perf/engine.jar --json perf.json > table.md || code=$?
+          python -I tools/perf/perf.py compare "$BASE" bench/build/perf/engine.jar --since "$SINCE" --json perf.json \
+            > table.md || code=$?
           tee -a "$GITHUB_STEP_SUMMARY" < table.md
           if [ "$code" -eq 1 ]; then
-            echo "::warning::a benchmark is slower than on $BASE; the run's summary says which"
-          elif [ "$code" -ne 0 ]; then
-            exit "$code"
+            echo "::error::a benchmark is slower than on $BASE; the run's summary says which"
           fi
+          exit "$code"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
