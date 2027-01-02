@@ -11,6 +11,9 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import dev.marregui.cdb.internal.request.WireTexts;
+import dev.marregui.cdb.internal.sql.Parser;
+
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -111,6 +114,18 @@ class DayCastTest {
         assertThatThrownBy(() -> cdb.run("SELECT '2026-06-02 +99'::DATE")).isInstanceOf(CdbException.class);
         assertThatThrownBy(() -> cdb.run("SELECT ts::DATE = '2026-02-30 +02' FROM t"))
                 .isInstanceOfSatisfying(CdbException.class, e -> assertThat(e.position()).isEqualTo(18));
+    }
+
+    /// A wire that tells no parameter from a constant leaves both as the statement writes them: a text is read as a
+    /// day, and a number with a fraction rounds as a decimal.
+    @Test
+    void aWireWithoutParametersChangesNoConstant() {
+        final WireTexts none = (_, _) -> null;
+        ScopedValue.where(Parser.WIRE_TEXTS, none).run(() -> {
+            final CdbResult row = cdb.run("SELECT '2026-06-02T07:00:00Z'::DATE = '2026-06-02'::DATE, 2.5::LONG");
+            assertThat(row.getBoolean(0, 0)).isTrue();
+            assertThat(row.getLong(0, 1)).isEqualTo(3L);
+        });
     }
 
     private void same(final String column, final String test) {
