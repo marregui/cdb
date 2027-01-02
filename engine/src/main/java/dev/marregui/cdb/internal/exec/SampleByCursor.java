@@ -66,6 +66,9 @@ final class SampleByCursor implements Cursor {
     // the input over frames, null for the serial operator
     private final FrameSource source;
     private final Plan.SampleBy spec;
+    // the columns of which a bucket wants sums alone; null for none, with keys, or without
+    // frames
+    private final boolean[] sums;
     // the bucket length of a fixed stride, 0 for a calendar one: in nanoseconds when nanosStride, else microseconds
     private final long strideInUnit;
     // the bucket's start, then the keys
@@ -120,6 +123,8 @@ final class SampleByCursor implements Cursor {
             count = spec.count();
             unit = spec.unit();
             timestampColumn = spec.timestampColumn();
+            sums = source != null && spec.keys().isEmpty()
+                    ? Aggregates.summedOnly(spec.aggs(), source.fields().size()) : null;
             timestampRead = source == null || readsTimestamp(spec, source.fields().size());
             nanos = fields.getFirst().type() == CdbType.TIMESTAMP_NS;
             nanosStride = "n".equals(unit);
@@ -277,7 +282,7 @@ final class SampleByCursor implements Cursor {
         final Accumulation partial = new Accumulation(new AggTable(tableTypes, spec.aggs(), nowMicros, counted),
                 source.risesByRow(timestampColumn));
         try (final Cursor rows = partial.rising && !timestampRead
-                ? source.openBuckets(frame, timestampColumn, strideInUnit)
+                ? source.openBuckets(frame, timestampColumn, strideInUnit, sums)
                 : source.open(frame)) {
             Page page;
             while ((page = rows.borrow()) != null) {

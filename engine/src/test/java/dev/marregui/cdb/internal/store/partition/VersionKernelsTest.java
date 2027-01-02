@@ -574,6 +574,150 @@ class VersionKernelsTest {
         }
     }
 
+    /// The sum of a range of a DOUBLE column has the bits `Vector.sum` of the values read has, or is no finite number.
+    @Test
+    void sumEqualsTheSumOfTheValuesRead() throws IOException {
+        for (final int rows : ROWS) {
+            try (final Fixture f = fixture(rows, 0, false)) {
+                for (final long[] w : windows(rows)) {
+                    final int n = (int) w[1];
+                    for (final int c : new int[] {D, LATE_D, BEYOND}) {
+                        final Vector values = Vector.of(CdbType.DOUBLE, Math.max(n, 1));
+                        f.version.read(c, w[0], n, values, 0);
+                        final double sum = f.version.sum(c, w[0], n);
+                        if (Double.isFinite(sum)) {
+                            assertThat(Double.doubleToRawLongBits(sum)).as("rows=%d from=%d n=%d", rows, w[0], n)
+                                    .isEqualTo(Double.doubleToRawLongBits(values.sum(0, n)));
+                        }
+                        assertThat(f.defaults.sum(c, w[0], n)).isNaN();
+                    }
+                }
+            }
+        }
+    }
+
+    /// Two terms counted together keep as many rows as one refined by the other, for every pair of comparisons and of
+    /// LONG, TIMESTAMP and DOUBLE columns, NULL and NaN among the values and the constants, over the blocks a bound
+    /// rules out and those it does not; or they are not counted.
+    @Test
+    @Tag(REFINE)
+    void countBothEqualsTwoRefines() throws IOException {
+        for (final int rows : new int[] {1, 4_097, 9_000}) {
+            try (final Fixture f = fixture(rows, 0, false)) {
+                for (int round = 0; round < 3_000; round++) {
+                    final PartitionReader.NumberTerm a = term(f);
+                    final PartitionReader.NumberTerm b = term(f);
+                    final int from = random.nextInt(rows);
+                    final int n = random.nextInt(Math.min(rows - from, 2_048) + 1);
+                    final int count = f.version.countBoth(a, b, from, n);
+                    assertThat(f.defaults.countBoth(a, b, from, n)).isEqualTo(PartitionReader.NOT_COUNTED);
+                    if (count != PartitionReader.NOT_COUNTED) {
+                        final int[] sel = every(n);
+                        assertThat(count).as("rows=%d %s %s from=%d n=%d", rows, a, b, from, n)
+                                .isEqualTo(refine(f.defaults, b, from, n, sel, refine(f.defaults, a, from, n, sel, n)));
+                    }
+                }
+            }
+        }
+    }
+
+    /// Terms whose ranges are short within a block are counted once both columns are mapped, over each pair of types;
+    /// a NE, and a range of doubles from far below 0 to far above it, are not. A range without a NULL is summed.
+    @Test
+    void countBothCountsWhatItCan() throws IOException {
+        final int rows = 5_000;
+        final Path folder = dir.resolve("counted");
+        final List<SymbolTable> symbols = new ArrayList<>();
+        final Data data = new Data(rows);
+        writeVersion(folder, rows, 0, false, symbols, data);
+        final ByteBuffer longs = buffer(rows * Long.BYTES);
+        final ByteBuffer doubles = buffer(rows * Double.BYTES);
+        for (int r = 0; r < rows; r++) {
+            longs.putLong(r % 90 == 7 ? Long.MIN_VALUE : 3L * r);
+            doubles.putDouble(r % 70 == 7 ? Double.NaN : r % 500 - 250.0);
+        }
+        Files.write(folder.resolve("l.d"), longs.array());
+        Files.write(folder.resolve("d.d"), doubles.array());
+        final Version version = Version.open(folder, DEF, rows, symbols);
+        try {
+            final PartitionReader.NumberTerm l = new PartitionReader.NumberTerm(L, false, Compare.GE, 9_000L, 0.0);
+            final PartitionReader.NumberTerm ts = new PartitionReader.NumberTerm(TS, false, Compare.LE,
+                    data.ts[3_500], 0.0);
+            final PartitionReader.NumberTerm d = new PartitionReader.NumberTerm(D, true, Compare.GT, 0L, 1.0);
+            final PartitionReader.NumberTerm low = new PartitionReader.NumberTerm(D, true, Compare.LT, 0L, 1e9);
+            assertThat(version.countBoth(l, d, 0L, 1_024)).isEqualTo(PartitionReader.NOT_COUNTED);
+            for (final PartitionReader.NumberTerm[] pair : new PartitionReader.NumberTerm[][] {
+                    {l, d}, {d, l}, {l, ts}, {d, d}}) {
+                version.countBoth(pair[0], pair[1], 0L, 1);
+                final int[] sel = every(rows);
+                final int want = refine(version, pair[1], 0L, rows, sel, refine(version, pair[0], 0L, rows, sel, rows));
+                assertThat(version.countBoth(pair[0], pair[1], 0L, rows)).as("%s %s", pair[0], pair[1])
+                        .isPositive().isEqualTo(want);
+            }
+            final PartitionReader.NumberTerm other = new PartitionReader.NumberTerm(L, false, Compare.NE, 7L, 0.0);
+            assertThat(version.countBoth(other, d, 0L, rows)).isEqualTo(PartitionReader.NOT_COUNTED);
+            assertThat(version.countBoth(d, other, 0L, rows)).isEqualTo(PartitionReader.NOT_COUNTED);
+            assertThat(version.countBoth(l, low, 0L, rows)).isEqualTo(PartitionReader.NOT_COUNTED);
+            final PartitionReader.NumberTerm late = new PartitionReader.NumberTerm(LATE_D, true, Compare.GT, 0L, 1.0);
+            assertThat(version.countBoth(l, late, 0L, rows)).isZero();
+            assertThat(version.countBoth(late, late, 0L, rows)).isZero();
+            // the rows 8 to 76 hold no NULL, and each is its row less 250
+            assertThat(version.sum(D, 8L, 69)).isEqualTo(69 * (42.0 - 250.0));
+            assertThat(version.sum(D, 8L, 70)).isNaN();
+            assertThat(version.sum(LATE_D, 8L, 69)).isNaN();
+        } finally {
+            version.unmap();
+        }
+    }
+
+    /// A block of NULLs alone keeps no row, also of a comparison that holds for every value of the type.
+    @Test
+    void countBothKeepsNoNull() throws IOException {
+        final int rows = ZoneMap.BLOCK_ROWS + 10;
+        final Path folder = dir.resolve("nulls");
+        final List<SymbolTable> symbols = new ArrayList<>();
+        writeVersion(folder, rows, 0, false, symbols, new Data(rows));
+        final ByteBuffer longs = buffer(rows * Long.BYTES);
+        final ByteBuffer doubles = buffer(rows * Double.BYTES);
+        for (int r = 0; r < rows; r++) {
+            longs.putLong(r < ZoneMap.BLOCK_ROWS ? Long.MIN_VALUE : r);
+            doubles.putDouble(r < ZoneMap.BLOCK_ROWS ? Double.NaN : 2.0);
+        }
+        Files.write(folder.resolve("l.d"), longs.array());
+        Files.write(folder.resolve("d.d"), doubles.array());
+        final Version version = Version.open(folder, DEF, rows, symbols);
+        try {
+            final PartitionReader.NumberTerm l = new PartitionReader.NumberTerm(L, false, Compare.LE, Long.MAX_VALUE,
+                    0.0);
+            final PartitionReader.NumberTerm d = new PartitionReader.NumberTerm(D, true, Compare.LT, 0L, Double.NaN);
+            version.countBoth(l, d, 0L, 1);
+            assertThat(version.countBoth(l, d, 0L, rows)).isEqualTo(10);
+            assertThat(version.countBoth(l, l, 0L, rows)).isEqualTo(10);
+            assertThat(version.countBoth(d, d, 0L, rows)).isEqualTo(10);
+        } finally {
+            version.unmap();
+        }
+    }
+
+    private PartitionReader.NumberTerm term(final Fixture f) {
+        final Compare op = Compare.values()[random.nextInt(Compare.values().length)];
+        final int column = new int[] {TS, L, D, LATE_L, LATE_D}[random.nextInt(5)];
+        if (column == D || column == LATE_D) {
+            final List<Double> constants = f.doubleConstants();
+            final double constant = constants.get(random.nextInt(constants.size()));
+            return new PartitionReader.NumberTerm(column, true, op, 0L, constant);
+        }
+        final List<Long> constants = f.longConstants(column == TS ? TS : L);
+        return new PartitionReader.NumberTerm(column, false, op, constants.get(random.nextInt(constants.size())), 0.0);
+    }
+
+    private static int refine(final PartitionReader reader, final PartitionReader.NumberTerm term, final long from,
+            final int n, final int[] sel, final int count) {
+        return term.doubles()
+                ? reader.refineDouble(term.column(), from, n, sel, count, term.op(), term.doubleValue(), false)
+                : reader.refineLong(term.column(), from, n, sel, count, term.op(), term.longValue(), false);
+    }
+
     private void assertRefineTextOverEveryRowEqualsTheDefault(final int column) throws IOException {
         for (final int rows : ROWS) {
             try (final Fixture f = fixture(rows, 0, false)) {

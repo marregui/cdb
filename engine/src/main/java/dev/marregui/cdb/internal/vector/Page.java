@@ -24,7 +24,7 @@ public final class Page {
      */
     public static final int TEXT_BYTES = 960 << 10;
     // -ea runs poison a lent page at its next loan (relend)
-    private static final boolean POISONS = Page.class.desiredAssertionStatus();
+    static final boolean POISONS = Page.class.desiredAssertionStatus();
 
     public final Vector[] columns;
     public int size;

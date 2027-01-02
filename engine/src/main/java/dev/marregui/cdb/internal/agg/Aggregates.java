@@ -6,6 +6,7 @@ import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.internal.expr.Aggregate;
 import dev.marregui.cdb.internal.plan.Bound;
+import dev.marregui.cdb.internal.plan.ColumnUse;
 import dev.marregui.cdb.internal.vector.Vector;
 
 /**
@@ -93,6 +94,30 @@ public final class Aggregates {
      */
     public static boolean failsOnlyOnItsTotal(final Bound.Agg agg) {
         return failure(agg) == Aggregate.Failure.ON_TOTAL;
+    }
+
+    /**
+     * Per column of {@code columns}, whether {@code aggs} read it, and take from it, in a long range of one group,
+     * {@link Vector#sum} alone where that is finite; null when there is none.
+     */
+    public static boolean[] summedOnly(final List<Bound.Agg> aggs, final int columns) {
+        final boolean[] summed = new boolean[columns];
+        final boolean[] others = new boolean[columns];
+        boolean any = false;
+        for (final Bound.Agg agg : aggs) {
+            final Aggregate aggregate = Aggregate.of(agg.function());
+            if ((aggregate == Aggregate.SUM || aggregate == Aggregate.AVG) && agg.args().size() == 1
+                    && agg.args().getFirst() instanceof final Bound.Column column && column.type() == CdbType.DOUBLE) {
+                summed[column.index()] = true;
+            } else {
+                ColumnUse.mark(agg, others);
+            }
+        }
+        for (int c = 0; c < columns; c++) {
+            summed[c] &= !others[c];
+            any |= summed[c];
+        }
+        return any ? summed : null;
     }
 
     /** Writes {@code value}, LONG's NULL for NULL, to {@code out[row]}, converted to the vector's type. */

@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 import dev.marregui.cdb.CdbType;
+import dev.marregui.cdb.internal.agg.Aggregates;
 import dev.marregui.cdb.internal.expr.Functions;
 import dev.marregui.cdb.internal.expr.VectorFn;
 import dev.marregui.cdb.internal.plan.Bound;
@@ -31,6 +32,9 @@ final class GroupByCursor implements Cursor {
     private final Vector[] keyVectors;
     private final long nowMicros;
     private final Plan.Aggregate spec;
+    // the columns of which the one group wants sums alone; null for none, with keys, or without
+    // frames
+    private final boolean[] sums;
     private final AggTable table;
     private boolean closed;
     // set by a worker that finds no room for a partial, cleared by the consumer once it has made one itself, read by
@@ -56,6 +60,8 @@ final class GroupByCursor implements Cursor {
         this.nowMicros = nowMicros;
         try {
             fields = spec.fields();
+            sums = framed != null && spec.keys().isEmpty()
+                    ? Aggregates.summedOnly(spec.aggs(), framed.fields().size()) : null;
             keyTypes = new ArrayList<>();
             for (final Bound key : spec.keys()) {
                 keyTypes.add(key.type());
@@ -149,7 +155,7 @@ final class GroupByCursor implements Cursor {
         final Vector[] vectors = new Vector[fns.length];
         final AggTable partial = new AggTable(keyTypes, spec.aggs(), nowMicros, counted);
         boolean given = false;
-        try (final Cursor rows = input.open(frame)) {
+        try (final Cursor rows = sums == null ? input.open(frame) : input.openSums(frame, sums)) {
             Page page;
             while ((page = rows.borrow()) != null) {
                 input.context().check();

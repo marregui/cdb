@@ -297,13 +297,19 @@ public final class FrameSource implements AutoCloseable, FrameInput {
      * bucket of {@code strideMicros} microseconds, above 0, each row is in, and reads it at the first and the last row
      * of a page: where the whole page is in one bucket, the values between them may be unset, and those two may be
      * another row's of that bucket. The pages hold the rows {@link #open}'s hold, so a sum that is rounded page by page
-     * is the same.
+     * is the same. Of the columns {@code sums} marks, null for none, such a page may hold the sum alone, as one of
+     * {@link #openSums} does.
      */
-    Cursor openBuckets(final int frame, final int timestamp, final long strideMicros) {
-        if (segment != scan || !scan.terms().isEmpty() || bound != null || frames.isEmpty()) {
+    Cursor openBuckets(final int frame, final int timestamp, final long strideMicros, final boolean[] sums) {
+        if (!isWholeScan()) {
             return open(frame);
         }
-        return new ScanCursor(scan, reader, reads.get(scan), frames.get(frame), timestamp, strideMicros);
+        return new ScanCursor(scan, reader, reads.get(scan), frames.get(frame), timestamp, strideMicros, sums);
+    }
+
+    @Override
+    public Cursor openSums(final int frame, final boolean[] sums) {
+        return openBuckets(frame, -1, 0L, sums);
     }
 
     /** Per-frame work on the context's pool: frame {@code i}'s partial is {@code work.apply(i)}. */
@@ -323,6 +329,11 @@ public final class FrameSource implements AutoCloseable, FrameInput {
                 reader.close();
             }
         }
+    }
+
+    // whether the frames give every row of a scan, as it is
+    private boolean isWholeScan() {
+        return segment == scan && scan.terms().isEmpty() && bound == null && !frames.isEmpty();
     }
 
     // the scan's column that output column field is as it is, -1 for one the segment computes

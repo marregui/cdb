@@ -51,6 +51,9 @@ public final class Vector {
     private final TextColumn texts;
     // texts, arrays or binaries, for what does not depend on what the bytes mean; null for a fixed-width type
     private final VariableColumn variable;
+    // the values [0, summed) are not here, only their sum; 0 when the vector holds its values
+    private int summed;
+    private double total;
 
     private Vector(final CdbType type, final int capacity, final boolean full, final boolean kept,
             final boolean keyed) {
@@ -167,6 +170,38 @@ public final class Vector {
     /** {@link #readLongs} for DOUBLE: NaN is NULL in both. */
     public void readDoubles(final int at, final MemorySegment src, final long offset, final int n) {
         MemorySegment.copy(src, DOUBLE_LE, offset, doubles, at, n);
+    }
+
+    /**
+     * {@link #sum} of the {@code n} little-endian DOUBLE values of {@code src} from byte {@code offset} on, the same
+     * bits, without a copy of them.
+     */
+    public static double sum(final MemorySegment src, final long offset, final int n) {
+        double s0 = 0.0;
+        double s1 = 0.0;
+        double s2 = 0.0;
+        double s3 = 0.0;
+        double s4 = 0.0;
+        double s5 = 0.0;
+        double s6 = 0.0;
+        double s7 = 0.0;
+        int i = 0;
+        for (; i <= n - 8; i += 8) {
+            final long at = offset + (long) i * Double.BYTES;
+            s0 += src.get(DOUBLE_LE, at);
+            s1 += src.get(DOUBLE_LE, at + Double.BYTES);
+            s2 += src.get(DOUBLE_LE, at + 2 * Double.BYTES);
+            s3 += src.get(DOUBLE_LE, at + 3 * Double.BYTES);
+            s4 += src.get(DOUBLE_LE, at + 4 * Double.BYTES);
+            s5 += src.get(DOUBLE_LE, at + 5 * Double.BYTES);
+            s6 += src.get(DOUBLE_LE, at + 6 * Double.BYTES);
+            s7 += src.get(DOUBLE_LE, at + 7 * Double.BYTES);
+        }
+        double sum = s0 + s1 + (s2 + s3) + (s4 + s5 + (s6 + s7));
+        for (; i < n; i++) {
+            sum += src.get(DOUBLE_LE, offset + (long) i * Double.BYTES);
+        }
+        return sum;
     }
 
     /** {@link #readDoubles(int, MemorySegment, long, int)} of the rows {@code [from, from + n)} of {@code src}. */
@@ -304,6 +339,7 @@ public final class Vector {
 
     /** Empties the vector for a refill: variable-length bytes let go, the dictionary unbound, the arrays kept. */
     public void clear() {
+        summed = 0;
         if (variable != null) {
             variable.clear();
         }
@@ -332,8 +368,17 @@ public final class Vector {
      * The sum of DOUBLE values {@code [from, to)}, eight sums side by side added at the end, so its last digits can
      * differ from those of one addition after another. NaN when one of them is NaN; NaN or an infinity when one of the
      * eight sums passes the range of a DOUBLE, also where the values in order would not.
+     *
+     * @throws IllegalStateException when the vector holds the sum of other values alone ({@link #setSum})
      */
     public double sum(final int from, final int to) {
+        if (summed > 0) {
+            if (from != 0 || to != summed) {
+                throw new IllegalStateException("refuse sum of values not held [from=" + from + ", to=" + to
+                        + ", summed=" + summed + ']');
+            }
+            return total;
+        }
         final double[] d = doubles;
         double s0 = 0.0;
         double s1 = 0.0;
@@ -359,6 +404,19 @@ public final class Vector {
             sum += d[i];
         }
         return sum;
+    }
+
+    /**
+     * Makes {@code sum}, that of the first {@code n} values of a DOUBLE vector, {@code n} above 0, all it holds until
+     * the next {@link #clear}: for a reader that asks {@link #sum} of those and nothing else. Under {@code -ea} any
+     * other read of them finds poison.
+     */
+    public void setSum(final int n, final double sum) {
+        summed = n;
+        total = sum;
+        if (Page.POISONS) {
+            poison(n);
+        }
     }
 
     public double getDouble(final int i) {

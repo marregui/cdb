@@ -16,6 +16,9 @@ import dev.marregui.cdb.internal.vector.Vector;
  */
 public interface PartitionReader {
 
+    /** The answer of {@link #countBoth} where the rows are to be refined. */
+    int NOT_COUNTED = -1;
+
     /**
      * The end of the run of {@code partitions} from {@code i} that are parts of one partition: late rows cut a
      * partition into several, neighbours in time order, no two with a row of one timestamp.
@@ -120,6 +123,23 @@ public interface PartitionReader {
             case DOUBLE_ARRAY, LONG_ARRAY, BINARY ->
                     throw new UnsupportedOperationException("array and BINARY columns are unsupported");
         }
+    }
+
+    /**
+     * {@link Vector#sum(int, int)} of the {@code n} values of DOUBLE column {@code column} from row {@code from} on,
+     * the same bits, without a copy of them. No finite number when one of them is NULL, when the sum is none, or when
+     * only a read can tell, as by default: the caller then reads the values.
+     */
+    default double sum(final int column, final long from, final int n) {
+        return Double.NaN;
+    }
+
+    /**
+     * How many of the {@code n} rows from row {@code from} on both {@code a} and {@code b} keep, NULL kept by neither;
+     * {@link #NOT_COUNTED}, as by default, when that is no faster than to refine by one and then the other.
+     */
+    default int countBoth(final NumberTerm a, final NumberTerm b, final long from, final int n) {
+        return NOT_COUNTED;
     }
 
     /**
@@ -388,5 +408,12 @@ public interface PartitionReader {
             }
         }
         return count;
+    }
+
+    /**
+     * {@code column op constant}, the constant {@code longValue} for a LONG or timestamp column and {@code doubleValue}
+     * for a DOUBLE one, as {@code doubles} tells.
+     */
+    record NumberTerm(int column, boolean doubles, Compare op, long longValue, double doubleValue) {
     }
 }

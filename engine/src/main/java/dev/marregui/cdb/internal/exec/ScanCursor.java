@@ -40,7 +40,8 @@ import dev.marregui.cdb.internal.vector.Vector;
  * reads only that frame's rows, in the same order, and leaves the reader to its owner. {@link #borrow} refills one
  * page of the cursor's own instead of allocating one per call.
  * A frame's cursor made for buckets of time reads no timestamp of a page that lies inside a long bucket
- * ({@link FrameSource#openBuckets}).
+ * ({@link FrameSource#openBuckets}), and leaves the sum of a column in place of its values where its reader wants no
+ * more ({@link FrameSource#openSums}).
  */
 final class ScanCursor implements Cursor {
 
@@ -60,6 +61,13 @@ final class ScanCursor implements Cursor {
     // a bucket's end is searched for where this many rows take less time than a bucket: the search reads some 18
     // timestamps, each likely out of the processor's cache, against the 8,192 it saves; not tuned
     private static final int BUCKET_ROWS = 8 * Page.CAPACITY;
+    // two terms are counted together where each keeps one row in this many or more: a term that keeps fewer leaves the
+    // other column nearly unread. On an M2 Max the two ways are level where one term keeps 5 %, and to count took 1.7
+    // times as long where it keeps 0.1 %; not tuned between
+    private static final int MANY_SHARE = 32;
+    // chunks counted together before one is selected term by term again, which tells whether both still keep many: one
+    // chunk in 16 the slower way, against at most 15 after one has become rare; not tuned
+    private static final int COUNTED_CHUNKS = 15;
 
     private final List<Field> fields;
     private final int[] columns;
@@ -88,6 +96,12 @@ final class ScanCursor implements Cursor {
     private final int bucketPosition;
     private final Vector bucketTime;
     private final long strideMicros;
+    // the positions of which a full page of one bucket, or any full page without buckets, needs the sum alone; null for
+    // none. One is cleared once a sum is not finite, as where there is one NULL there are often more
+    private final boolean[] sums;
+    // the two terms, which are counted together while both are seen to keep many rows, when the scan reads no column
+    // and has these two alone; else null
+    private final PartitionReader.NumberTerm[] counted;
     private final int[] sel;
     // the indexes of terms in the order they run, most selective first
     private final int[] order;
@@ -120,6 +134,8 @@ final class ScanCursor implements Cursor {
     private int left;
     // the chunks selected since the last re-ordering
     private int chunks;
+    // the chunks from here on whose two terms are counted together
+    private int toCount;
     // the chunks selected since the last probe
     private int sinceProbe;
     // the place in order of the term the next probe runs first, from 1
@@ -134,7 +150,7 @@ final class ScanCursor implements Cursor {
     }
 
     ScanCursor(final Plan.Scan scan, final TableReader reader, final boolean[] reads) {
-        this(scan, reader, reads, null, null, true, null, -1, -1, 0L);
+        this(scan, reader, reads, null, null, true, null, -1, -1, 0L, null);
     }
 
     /** The rows of {@code frame} alone, in scan order; the cursor does not close {@code reader}. */
@@ -155,19 +171,23 @@ final class ScanCursor implements Cursor {
             final RuntimeBound bound,
             final int at
     ) {
-        this(scan, reader, reads, frame, selector, false, bound, at, -1, 0L);
+        this(scan, reader, reads, frame, selector, false, bound, at, -1, 0L, null);
     }
 
-    /** The rows of {@code frame}, as {@link FrameSource#openBuckets} gives them for the timestamp at {@code at}. */
+    /**
+     * The rows of {@code frame}, as {@link FrameSource#openBuckets} gives them for the timestamp at {@code at}, -1 for
+     * no buckets, and the columns {@code sums} marks, null for none; for a scan without terms.
+     */
     ScanCursor(
             final Plan.Scan scan,
             final TableReader reader,
             final boolean[] reads,
             final Frames.Frame frame,
             final int at,
-            final long strideMicros
+            final long strideMicros,
+            final boolean[] sums
     ) {
-        this(scan, reader, reads, frame, null, false, null, -1, at, strideMicros);
+        this(scan, reader, reads, frame, null, false, null, -1, at, strideMicros, sums);
     }
 
     // frame null: every partition's rows in range
@@ -181,8 +201,10 @@ final class ScanCursor implements Cursor {
             final RuntimeBound bound,
             final int boundPosition,
             final int bucketPosition,
-            final long strideMicros
+            final long strideMicros,
+            final boolean[] sums
     ) {
+        this.sums = sums == null || scan.newestFirst() ? null : sums.clone();
         this.bucketPosition = bucketPosition;
         this.strideMicros = strideMicros;
         this.selector = selector;
@@ -214,6 +236,7 @@ final class ScanCursor implements Cursor {
             final boolean selects = terms.length > 0 || selector != null || bound != null;
             sel = selects ? new int[Page.CAPACITY] : null;
             gathersChunks = selects && selector == null && textColumns.length == 0 && !newestFirst;
+            counted = gathersChunks && live.length == 0 && bound == null ? numberTerms(terms, columns, types) : null;
             order = new int[terms.length];
             // equalities first, each group as written: a first guess, as an equality most often keeps fewer rows than
             // a range or an inequality, which the re-orderings correct. Each frame's cursor starts from it, and a
@@ -357,6 +380,8 @@ final class ScanCursor implements Cursor {
         if (partition < starts.length) {
             lo = starts[partition];
             hi = ends[partition];
+            // each partition's columns are first met one after the other, so a damaged file is refused as it always was
+            toCount = 0;
         }
     }
 
@@ -421,10 +446,19 @@ final class ScanCursor implements Cursor {
 
     /**
      * Selects the next chunk; returns how many of its rows are kept. Where the selector fails for a row whose value
-     * leaves its range, the chunk is a part that ends before it, or that row alone, for which this fails.
+     * leaves its range, the chunk is a part that ends before it, or that row alone, for which this fails. Where the
+     * terms are {@link #counted}, {@link #sel} may hold nothing of the chunk.
      */
     private int selectChunk(final PartitionReader p) {
         chunkRows = (int) Math.min(Page.CAPACITY, hi - lo);
+        if (toCount > 0) {
+            toCount--;
+            final int kept = p.countBoth(counted[0], counted[1], lo, chunkRows);
+            if (kept != PartitionReader.NOT_COUNTED) {
+                chunk = lo;
+                return kept;
+            }
+        }
         while (true) {
             chunk = newestFirst ? hi - chunkRows : lo;
             try {
@@ -497,6 +531,7 @@ final class ScanCursor implements Cursor {
         if (order.length == 0) {
             return choose(p, from, n, PartitionReader.keepAll(sel, n, count));
         }
+        boolean many = true;
         for (int k = 0; k < order.length; k++) {
             final int t = order[k == 0 ? lead : k <= lead ? k - 1 : k];
             if (count == 0) {
@@ -507,6 +542,7 @@ final class ScanCursor implements Cursor {
                 continue;
             }
             final int kept = refineTerm(p, terms[t], from, n, count);
+            many &= (long) kept * MANY_SHARE >= count;
             if (k == 0) {
                 if (lead > 0) {
                     firstOffered[t] >>= 1;
@@ -521,6 +557,9 @@ final class ScanCursor implements Cursor {
         }
         if (order.length > 1 && ++chunks == REORDER_CHUNKS) {
             reorder();
+        }
+        if (counted != null && many && count > 0) {
+            toCount = COUNTED_CHUNKS;
         }
         return choose(p, from, n, count);
     }
@@ -646,6 +685,29 @@ final class ScanCursor implements Cursor {
         return bytes;
     }
 
+    // terms, when they are two and each compares a number; else null
+    private static PartitionReader.NumberTerm[] numberTerms(
+            final Plan.ScanTerm[] terms,
+            final int[] columns,
+            final CdbType[] types
+    ) {
+        if (terms.length != 2) {
+            return null;
+        }
+        final PartitionReader.NumberTerm[] numbers = new PartitionReader.NumberTerm[2];
+        for (int t = 0; t < numbers.length; t++) {
+            final Plan.ScanTerm term = terms[t];
+            final CdbType type = types[term.column()];
+            if (type != CdbType.DOUBLE && type != CdbType.LONG && !type.isTimestamp()) {
+                return null;
+            }
+            final boolean doubles = type == CdbType.DOUBLE;
+            numbers[t] = new PartitionReader.NumberTerm(columns[term.column()], doubles, term.op(),
+                    doubles ? 0L : term.longValue(), doubles ? term.doubleValue() : 0.0);
+        }
+        return numbers;
+    }
+
     private static int[] textColumns(final int[] columns, final CdbType[] types, final int[] live) {
         final int[] found = new int[live.length];
         int count = 0;
@@ -658,8 +720,17 @@ final class ScanCursor implements Cursor {
     }
 
     private void read(final PartitionReader p, final long from, final int n, final Page dst) {
+        final boolean summed = sums != null && n == Page.CAPACITY && (bucketPosition < 0 || from + n <= bucketEnd);
         for (final int c : live) {
             final Vector v = dst.columns[c];
+            if (summed && sums[c]) {
+                final double sum = p.sum(columns[c], from, n);
+                if (Double.isFinite(sum)) {
+                    v.setSum(n, sum);
+                    continue;
+                }
+                sums[c] = false;
+            }
             if (c == bucketPosition && from + n <= bucketEnd) {
                 v.setLong(0, bucketTime.getLong(0));
                 v.setLong(n - 1, bucketTime.getLong(0));
