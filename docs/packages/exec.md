@@ -155,6 +155,10 @@ The planner moves simple conditions, such as `temp > 20`, into the scan as *term
 1,024 rows and lets `select` test it term by term. Each term looks only at the rows the one before it left. Then
 `gather` copies the other columns for the rows still standing.
 
+A `count()` with exactly two conditions, both on numbers or times, reads no other column. Once `ScanCursor` has seen each
+of them keep at least 1 row in 32, it asks `PartitionReader.countBoth` for the chunks that follow, which counts both in
+one loop, and looks again every 16 chunks. Where one keeps fewer, the second column is nearly unread in the usual way, and that is faster.
+
 When few rows of a chunk are left, each lies far from the next, and reading it waits for main memory. So
 `gatherChunks` notes the rows left of one chunk after another until the page is full, then reads each column once for
 all of them, and the processor fetches several at a time. Where a page holds long texts, runs newest first or has a
@@ -218,6 +222,11 @@ read at all. `FrameSource.openBuckets` gives a cursor that searches once for the
 the first and the last time of each page before it. It does so while a bucket is longer than 8,192 rows or so, and where
 no key or aggregate reads the time as well. Elsewhere, and in the page in which a bucket ends, every time is read. The
 pages hold the same rows either way, as the last digits of a sum depend on them.
+
+Where all a query wants of a DOUBLE column is its `sum` or `avg`, without keys, a full page inside one bucket holds the
+column's sum and not its values (`FrameSource.openSums`, `openBuckets`). The store adds the values up where the file is
+mapped, in the order `Vector.sum` does, so the result has the same bits and no value is copied. A page with a NULL has
+no finite sum: its values are read, and so are those of the pages after it in the frame.
 
 ### 2.6 Rows kept in memory
 

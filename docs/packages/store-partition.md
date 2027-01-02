@@ -106,6 +106,11 @@ badly when half of the rows are kept. Without one a row takes the same time what
 by row from the start: `!=`, a bound of zero on a `DOUBLE`, the rows an earlier condition left, and the codes of a
 compressed column, in loops of `PackedColumn`.
 
+`countBoth` answers a `count()` with two number conditions in one loop, which reads both columns for every row and has no
+jump at all. It needs both columns mapped and not compressed, no `!=`, and in each block a range shorter than half of all
+longs; else the caller refines twice. `sum` adds up a range of a `DOUBLE` column where it is mapped, for a query that
+wants no more of it.
+
 `symbol = 'a'` compares keys, not texts. A text the dictionary does not hold matches no row, and no key is read.
 Otherwise the keys are read 64 at a time in a loop without a branch, which tells whether the key is among them. Only a
 group that has it is looked at row by row. When most groups have it, the rest of the chunk goes row by row at once.

@@ -836,6 +836,102 @@ public final class Version implements PartitionReader {
         }
     }
 
+    @Override
+    public double sum(final int column, final long from, final int n) {
+        final Mapped m = acquire(column, CdbType.DOUBLE);
+        try {
+            return m == null || m.packed() != null ? Double.NaN : Vector.sum(m.data(), from * Double.BYTES, n);
+        } finally {
+            release();
+        }
+    }
+
+    /**
+     * Counted where both columns are mapped and not packed, and neither term is a NE. Their blocks' bounds rule out
+     * blocks as for a refine.
+     */
+    @Override
+    public int countBoth(final NumberTerm a, final NumberTerm b, final long from, final int n) {
+        if (a.op() == Compare.NE || b.op() == Compare.NE) {
+            return NOT_COUNTED;
+        }
+        // a DOUBLE second: three loops serve the four pairs
+        final NumberTerm first = a.doubles() ? b : a;
+        final NumberTerm second = a.doubles() ? a : b;
+        final Mapped m = acquire(first.column(), first.doubles() ? CdbType.DOUBLE : CdbType.LONG);
+        try {
+            if (m == null) {
+                return 0;
+            }
+            final Mapped other = second.column() < types.length ? columns.get(second.column()) : null;
+            if (other != null) {
+                return m.packed() != null || other.packed() != null ? NOT_COUNTED
+                        : countBoth(m.data(), first, other.data(), second, from, n);
+            }
+        } finally {
+            release();
+        }
+        // mapped without the first's pin, as a reader that waits for room keeps nothing others may need
+        final boolean missing = acquire(second.column(), second.doubles() ? CdbType.DOUBLE : CdbType.LONG) == null;
+        release();
+        return missing ? 0 : NOT_COUNTED;
+    }
+
+    private int countBoth(
+            final MemorySegment a,
+            final NumberTerm first,
+            final MemorySegment b,
+            final NumberTerm second,
+            final long from,
+            final int n
+    ) {
+        final long keyA = key(first);
+        final long keyB = key(second);
+        final long loA = keepLow(first.op(), keyA);
+        final long hiA = keepHigh(first.op(), keyA);
+        final long loB = keepLow(second.op(), keyB);
+        final long hiB = keepHigh(second.op(), keyB);
+        final ZoneMap zonesA = zoneMap(first.column(), first.doubles() ? ZoneMap.Keys.DOUBLE : ZoneMap.Keys.LONG);
+        final ZoneMap zonesB = zoneMap(second.column(), second.doubles() ? ZoneMap.Keys.DOUBLE : ZoneMap.Keys.LONG);
+        final long to = from + n;
+        int kept = 0;
+        long row = from;
+        while (row < to) {
+            final int block = (int) (row >>> ZoneMap.BLOCK_SHIFT);
+            final long end = Math.min(to, (long) (block + 1) << ZoneMap.BLOCK_SHIFT);
+            final ZoneMap.Zone zoneA = zonesA.zone(a, block);
+            if (meets(zoneA, loA, hiA)) {
+                final ZoneMap.Zone zoneB = zonesB.zone(b, block);
+                if (meets(zoneB, loB, hiB)) {
+                    // within the block's bounds a range is most often short enough for the loops
+                    final long lowA = Math.max(loA, zoneA.min());
+                    final long spanA = Math.min(hiA, zoneA.max()) - lowA;
+                    final long lowB = Math.max(loB, zoneB.min());
+                    final long spanB = Math.min(hiB, zoneB.max()) - lowB;
+                    if (spanA < 0L || spanB < 0L) {
+                        return NOT_COUNTED;
+                    }
+                    final long at = row * Long.BYTES;
+                    final int rows = (int) (end - row);
+                    if (first.doubles()) {
+                        kept += RangeLoops.countDoubles(a, lowA, spanA, b, lowB, spanB, at, rows);
+                    } else if (second.doubles()) {
+                        kept += RangeLoops.countLongDouble(a, lowA, spanA, b, lowB, spanB, at, rows);
+                    } else {
+                        kept += RangeLoops.countLongs(a, lowA, spanA, b, lowB, spanB, at, rows);
+                    }
+                }
+            }
+            row = end;
+        }
+        return kept;
+    }
+
+    // whether a key of zone can be in [lo, hi]; a zone of NULLs alone has none
+    private static boolean meets(final ZoneMap.Zone zone, final long lo, final long hi) {
+        return zone.min() <= zone.max() && zone.min() <= hi && zone.max() >= lo;
+    }
+
     /**
      * The distance between two ends of the index, without a read of the texts. A corrupt index gives a wrong number,
      * which {@link #read} and {@link #fetch} of the rows then refuse.
@@ -992,10 +1088,7 @@ public final class Version implements PartitionReader {
             if (m == null) {
                 return nulls ? PartitionReader.keepAll(sel, n, count) : 0;
             }
-            // Double.compare puts NaN above every other value: its key goes above every key a value that is not NaN has
-            final long key = Double.isNaN(constant)
-                    ? Long.MAX_VALUE
-                    : ZoneMap.doubleKey(Double.doubleToRawLongBits(constant));
+            final long key = doubleKey(constant);
             if (m.packed() != null) {
                 return refine(m.packed(), from, n, sel, count, op, key, nulls);
             }
@@ -1547,6 +1640,15 @@ public final class Version implements PartitionReader {
             case LT -> key - 1L;
             case GT, GE -> Long.MAX_VALUE;
         };
+    }
+
+    private static long key(final NumberTerm term) {
+        return term.doubles() ? doubleKey(term.doubleValue()) : term.longValue();
+    }
+
+    // Double.compare puts NaN above every other value: its key goes above every key a value that is not NaN has
+    private static long doubleKey(final double constant) {
+        return Double.isNaN(constant) ? Long.MAX_VALUE : ZoneMap.doubleKey(Double.doubleToRawLongBits(constant));
     }
 
     private static boolean keepsNone(final Compare op, final long key) {

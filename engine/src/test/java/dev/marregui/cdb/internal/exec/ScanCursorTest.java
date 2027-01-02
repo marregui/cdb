@@ -2,6 +2,7 @@ package dev.marregui.cdb.internal.exec;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.jupiter.api.Test;
 
@@ -65,6 +66,81 @@ class ScanCursorTest {
                 new RowsFakes.FakeReader(table(), parts)));
         assertThat(out.sizes()).containsExactly(1024, 1024, 952);
         assertThat(out.longs()).isEqualTo(range(0, 3000));
+    }
+
+    /// Two comparisons of numbers, with no column read, are counted together in 15 chunks of 16 where both keep many
+    /// rows, and one after the other where one keeps few or a column is read: the rows are as many. One that keeps
+    /// many in the first chunk alone is counted in the 15 after it and no more.
+    @Test
+    void countsTwoTermsTogetherWhereBothKeepManyRows() {
+        final int chunks = 50;
+        final int n = chunks * Page.CAPACITY;
+        final long[] ts = range(0, n).stream().mapToLong(Long::longValue).toArray();
+        final long[] tens = new long[n];
+        final long[] rare = new long[n];
+        final long[] half = new long[n];
+        final long[] once = new long[n];
+        for (int i = 0; i < n; i++) {
+            tens[i] = i % 10;
+            rare[i] = i % 500;
+            once[i] = i < Page.CAPACITY ? 3L : 0L;
+            half[i] = i % 2;
+        }
+        final Counted p = new Counted(new RowsFakes.FakePartition(0L, n - 1L, n, new Object[] {ts, tens, rare, half,
+                once}),
+                new AtomicInteger());
+        final TableDef def = new TableDef("t", List.of(new ColumnDef("ts", CdbType.TIMESTAMP),
+                new ColumnDef("tens", CdbType.LONG), new ColumnDef("rare", CdbType.LONG),
+                new ColumnDef("half", CdbType.LONG), new ColumnDef("once", CdbType.LONG)), 0, null, List.of(), 0);
+        final List<Field> in = List.of(field("tens", CdbType.LONG), field("rare", CdbType.LONG),
+                field("half", CdbType.LONG), field("once", CdbType.LONG));
+        for (final int first : new int[] {0, 1, 3}) {
+            for (final boolean reads : new boolean[] {false, true}) {
+                final Plan.Scan scan = new Plan.Scan("t", new int[] {1, 2, 3, 4}, Long.MIN_VALUE, Long.MAX_VALUE,
+                        List.of(new Plan.ScanTerm(first, Compare.EQ, 3L, 0.0, null),
+                                new Plan.ScanTerm(2, Compare.EQ, 1L, 0.0, null)), false, in);
+                p.calls.set(0);
+                int rows = 0;
+                try (final ScanCursor cursor = new ScanCursor(scan, new RowsFakes.FakeReader(def, List.of(p)),
+                        new boolean[] {reads, false, false, false})) {
+                    for (Page page = cursor.borrow(); page != null; page = cursor.borrow()) {
+                        rows += page.size;
+                    }
+                }
+                assertThat(rows).isEqualTo(first == 0 ? 5_120 : first == 1 ? 103 : 512);
+                assertThat(p.calls.get()).as("column %d, read %s", first, reads)
+                        .isEqualTo(reads || first == 1 ? 0 : first == 0 ? chunks - 4 : 15);
+            }
+        }
+    }
+
+    /// The first chunk of each partition is selected term by term, also right after one that was counted.
+    @Test
+    void eachPartitionStartsTermByTerm() {
+        final int n = 2 * Page.CAPACITY;
+        final AtomicInteger calls = new AtomicInteger();
+        final List<PartitionReader> parts = new ArrayList<>();
+        for (int part = 0; part < 2; part++) {
+            final long[] ts = new long[n];
+            final long[] x = new long[n];
+            for (int i = 0; i < n; i++) {
+                ts[i] = (long) part * n + i;
+                x[i] = i % 4;
+            }
+            parts.add(new Counted(new RowsFakes.FakePartition(ts[0], ts[n - 1], n, new Object[] {ts, x}), calls));
+        }
+        final Plan.Scan scan = new Plan.Scan("t", new int[] {1}, Long.MIN_VALUE, Long.MAX_VALUE,
+                List.of(new Plan.ScanTerm(0, Compare.GT, 0L, 0.0, null),
+                        new Plan.ScanTerm(0, Compare.LT, 3L, 0.0, null)), false, X);
+        int rows = 0;
+        try (final ScanCursor cursor = new ScanCursor(scan, new RowsFakes.FakeReader(table(), parts),
+                new boolean[] {false})) {
+            for (Page page = cursor.borrow(); page != null; page = cursor.borrow()) {
+                rows += page.size;
+            }
+        }
+        assertThat(rows).isEqualTo(n);
+        assertThat(calls.get()).isEqualTo(2);
     }
 
     /// Rows kept a few to a chunk fill a page from many chunks, and every row kept comes once, in order, with its
@@ -422,5 +498,57 @@ class ScanCursorTest {
         assertThatThrownBy(() -> new ScanCursor(scan(new int[] {1}, 0, 1, X), reader))
                 .isInstanceOf(NullPointerException.class);
         assertThat(reader.closes()).isEqualTo(1);
+    }
+
+    /// A partition that counts two terms of LONG columns, and how often it is asked to.
+    private record Counted(PartitionReader p, AtomicInteger calls) implements PartitionReader {
+
+        @Override
+        public long lowerBound() {
+            return p.lowerBound();
+        }
+
+        @Override
+        public long minTimestamp() {
+            return p.minTimestamp();
+        }
+
+        @Override
+        public long maxTimestamp() {
+            return p.maxTimestamp();
+        }
+
+        @Override
+        public long rowCount() {
+            return p.rowCount();
+        }
+
+        @Override
+        public void longs(final int column, final long from, final int n, final long[] dst) {
+            p.longs(column, from, n, dst);
+        }
+
+        @Override
+        public void doubles(final int column, final long from, final int n, final double[] dst) {
+            p.doubles(column, from, n, dst);
+        }
+
+        @Override
+        public void booleans(final int column, final long from, final int n, final byte[] dst) {
+            p.booleans(column, from, n, dst);
+        }
+
+        @Override
+        public void texts(final int column, final long from, final int n, final String[] dst) {
+            p.texts(column, from, n, dst);
+        }
+
+        @Override
+        public int countBoth(final NumberTerm a, final NumberTerm b, final long from, final int n) {
+            calls.incrementAndGet();
+            final int[] sel = new int[n];
+            final int kept = refineLong(a.column(), from, n, sel, n, a.op(), a.longValue(), false);
+            return refineLong(b.column(), from, n, sel, kept, b.op(), b.longValue(), false);
+        }
     }
 }

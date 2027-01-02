@@ -117,6 +117,72 @@ final class RangeLoops {
     }
 
     /**
+     * How many of {@code count} rows from byte {@code at} on have a LONG of {@code a} from {@code lowA} to
+     * {@code spanA} above it, and a DOUBLE of {@code b} whose key is from {@code lowB} to {@code spanB} above it. Both
+     * spans are at least 0, and no NULL's key is in either range. A distance below 0, or above its span, has a sign
+     * bit in one of the two terms: of a distance of at least 0, less a span of at least 0, nothing overflows. Both
+     * columns are read for every row, without a comparison, so the time does not depend on how many are kept.
+     */
+    static int countLongDouble(
+            final MemorySegment a,
+            final long lowA,
+            final long spanA,
+            final MemorySegment b,
+            final long lowB,
+            final long spanB,
+            final long at,
+            final int count
+    ) {
+        long dropped = 0L;
+        for (int i = 0; i < count; i++) {
+            final long x = a.get(Version.LONG_LE, at + (long) i * Long.BYTES) - lowA;
+            final long y = ZoneMap.doubleKey(b.get(Version.LONG_LE, at + (long) i * Long.BYTES)) - lowB;
+            dropped += (x | spanA - x | y | spanB - y) >>> 63;
+        }
+        return count - (int) dropped;
+    }
+
+    /** {@link #countLongDouble} of two DOUBLE columns. */
+    static int countDoubles(
+            final MemorySegment a,
+            final long lowA,
+            final long spanA,
+            final MemorySegment b,
+            final long lowB,
+            final long spanB,
+            final long at,
+            final int count
+    ) {
+        long dropped = 0L;
+        for (int i = 0; i < count; i++) {
+            final long x = ZoneMap.doubleKey(a.get(Version.LONG_LE, at + (long) i * Long.BYTES)) - lowA;
+            final long y = ZoneMap.doubleKey(b.get(Version.LONG_LE, at + (long) i * Long.BYTES)) - lowB;
+            dropped += (x | spanA - x | y | spanB - y) >>> 63;
+        }
+        return count - (int) dropped;
+    }
+
+    /** {@link #countLongDouble} of two LONG or TIMESTAMP columns. */
+    static int countLongs(
+            final MemorySegment a,
+            final long lowA,
+            final long spanA,
+            final MemorySegment b,
+            final long lowB,
+            final long spanB,
+            final long at,
+            final int count
+    ) {
+        long dropped = 0L;
+        for (int i = 0; i < count; i++) {
+            final long x = a.get(Version.LONG_LE, at + (long) i * Long.BYTES) - lowA;
+            final long y = b.get(Version.LONG_LE, at + (long) i * Long.BYTES) - lowB;
+            dropped += (x | spanA - x | y | spanB - y) >>> 63;
+        }
+        return count - (int) dropped;
+    }
+
+    /**
      * 1 when {@code key} is one of the {@code span + 1} keys from {@code low} on, else 0: the borrow of {@code span}
      * less the distance, both unsigned. It has no comparison, which the JIT may compile to a jump: one taken for half
      * the rows costs 3 ns a row.
