@@ -31,8 +31,9 @@ import dev.marregui.cdb.CdbException;
 public final class QueryMemory {
 
     /**
-     * What a query holds without drawing on the budget: 1 MiB, some pages of an ordinary table. The servers run at most
-     * 144 queries at once, so at most 144 MiB is held outside the budget; set with the budget, not measured.
+     * What a query holds without drawing on the budget: 1 MiB, some pages of an ordinary table. Its
+     * partial tables may take as much again ({@link #addPartial}) before it holds anything. The servers run at most 144
+     * queries at once, so at most 288 MiB is held outside the budget; set with the budget, not measured.
      */
     static final long FREE_BYTES = 1L << 20;
 
@@ -40,12 +41,17 @@ public final class QueryMemory {
     // the rest to the rows the queries hold. At a half for all, up to three of eight loads at once of a file of large
     // dictionaries were refused at a heap of 512 MiB; at a quarter none
     private static final long AHEAD_SHARE = 4L;
+    // the part of the budget in use up to which partial tables may pass that share: the other half is left to what
+    // the queries hold. A choice, not tuned
+    private static final long PARTIAL_SHARE = 2L;
     // how long the oldest query waits for the others to give memory back: as a request body waits for its budget
     private static final long WAIT_NANOS = TimeUnit.SECONDS.toNanos(5L);
     // how often it looks: a refused query gives its memory back within milliseconds
     private static final long POLL_NANOS = TimeUnit.MILLISECONDS.toNanos(2L);
 
     private static final ScopedValue<QueryMemory> CURRENT = ScopedValue.newInstance();
+    // bound while the thread runs an op of withoutWaiting
+    private static final ScopedValue<Boolean> UNWAITING = ScopedValue.newInstance();
     // the account of code that runs outside a query: it counts and refuses nothing
     private static final QueryMemory UNCOUNTED = new QueryMemory(null);
     // written by configure before queries run, read by every query as it starts
@@ -64,8 +70,13 @@ public final class QueryMemory {
     // written by the thread that runs the query before its operators are built, read by its threads while they wait
     // and in checkCancelled
     private volatile CdbCancel cancel;
+    // the partial tables that are in neither the budget nor held, within the free bytes; guarded by this account's
+    // monitor
+    private long freePartials;
     // written under this account's monitor by the query's threads, read by any
     private volatile long held;
+    // the partial tables in the budget past the share of what is read ahead; guarded by this account's monitor
+    private long partials;
     // set as the query hands its first rows to a receiver; guarded by this account's monitor
     private boolean sending;
     // the query's threads that wait for memory; guarded by this account's monitor
@@ -148,6 +159,9 @@ public final class QueryMemory {
      */
     public void add(final long bytes) {
         if (budget != null && bytes != 0L && !fits(bytes)) {
+            if (UNWAITING.isBound()) {
+                throw new NoRoomException();
+            }
             await(bytes);
         }
     }
@@ -173,11 +187,10 @@ public final class QueryMemory {
     }
 
     /**
-     * {@link #addAhead} for what the query takes in before it hands out its first row, as a part of a total: no reader
-     * can keep it waiting, so {@link #limitAhead} does not hold it. The rows a query keeps to read again count so too,
-     * up to {@link #mostKeptBytes}. {@link #removeAhead} gives it back.
+     * {@link #addAhead} for the rows a query keeps to read again, up to {@link #mostKeptBytes}, which is less under
+     * {@link #limitAhead}, so that this does not hold them. {@link #removeAhead} gives them back.
      */
-    public boolean addPartial(final long bytes) {
+    public boolean addKept(final long bytes) {
         if (budget == null) {
             return true;
         }
@@ -186,6 +199,31 @@ public final class QueryMemory {
                 return false;
             }
             ahead += bytes;
+            return true;
+        }
+    }
+
+    /**
+     * Counts {@code bytes} of a part of a total, true, or nothing, false, where there is no room. The query takes it in
+     * before it hands out its first row, so no reader can keep it waiting and {@link #limitAhead} does not hold it. It
+     * counts as read ahead. Once others have taken that share, it has room as long as no more than half the budget is
+     * in use, and past that within the query's {@link #FREE_BYTES}, so that a small total is worked out on all
+     * threads whatever the others hold. {@link #removePartial} gives it back.
+     */
+    public boolean addPartial(final long bytes) {
+        if (budget == null) {
+            return true;
+        }
+        synchronized (this) {
+            if (budget.drawAhead(bytes)) {
+                ahead += bytes;
+            } else if (budget.draw(bytes, budget.limitBytes / PARTIAL_SHARE - budget.limitBytes)) {
+                partials += bytes;
+            } else if (held + freePartials + bytes <= FREE_BYTES) {
+                freePartials += bytes;
+            } else {
+                return false;
+            }
             return true;
         }
     }
@@ -245,6 +283,22 @@ public final class QueryMemory {
         }
     }
 
+    /** Counts {@code bytes} of {@link #addPartial} no more: the part is merged or dropped. */
+    public void removePartial(final long bytes) {
+        if (budget != null) {
+            synchronized (this) {
+                // which part was counted where does not matter: what others may use again goes back last
+                final long free = Math.min(bytes, freePartials);
+                final long past = Math.min(bytes - free, partials);
+                freePartials -= free;
+                partials -= past;
+                budget.used.addAndGet(-past);
+                ahead -= bytes - free - past;
+                budget.returnAhead(bytes - free - past);
+            }
+        }
+    }
+
     /**
      * Refuses the query, as {@link #add} does, when it could not hold {@code bytes} more now, and counts nothing: asked
      * before an array is made whose owner counts it once it is written.
@@ -274,7 +328,10 @@ public final class QueryMemory {
         }
         synchronized (this) {
             budget.returnAhead(ahead);
+            budget.used.addAndGet(-partials);
             ahead = 0L;
+            partials = 0L;
+            freePartials = 0L;
             fits(Math.min(0L, bytes - held));
         }
         budget.running.remove(number);
@@ -300,6 +357,14 @@ public final class QueryMemory {
     /** Runs {@code op}, a part of this account's query, on the calling thread. */
     public <R, X extends Throwable> R within(final ScopedValue.CallableOp<R, X> op) throws X {
         return within(op, false);
+    }
+
+    /**
+     * {@link #within} for work that can be done again later: where it would wait for memory, or be refused, it ends
+     * with a {@link NoRoomException}. For a thread that others wait for to give memory back.
+     */
+    public <R, X extends Throwable> R withoutWaiting(final ScopedValue.CallableOp<R, X> op) throws X {
+        return ScopedValue.where(UNWAITING, true).call(() -> within(op));
     }
 
     // half the heap: the rest is for the commits waiting to be applied and the request bodies, 64 MiB each, and for
@@ -358,8 +423,8 @@ public final class QueryMemory {
     }
 
     // counts bytes when they are given back, free, or within the budget; else counts nothing and is false. The budget
-    // moves by what the query holds past its free bytes. The query's own pages read ahead leave it room: the thread
-    // that would use them up may be the one that asks
+    // moves by what the query holds past its free bytes. The query's own pages read ahead and partial tables leave it
+    // room: the thread that would use them up may be the one that asks
     private synchronized boolean fits(final long bytes) {
         final long now = held + bytes;
         final long drawn = Math.max(0L, now - FREE_BYTES) - Math.max(0L, held - FREE_BYTES);
@@ -367,7 +432,7 @@ public final class QueryMemory {
             if (!sending) {
                 budget.running.add(number);
             }
-            if (!budget.draw(drawn, ahead)) {
+            if (!budget.draw(drawn, ahead + partials)) {
                 return false;
             }
         } else {
@@ -430,7 +495,8 @@ public final class QueryMemory {
             return used.get();
         }
 
-        // draws bytes, true; or draws nothing, false, when they would pass the limit, `own` bytes of the budget aside
+        // draws bytes, true; or draws nothing, false, when they would pass the limit, `own` bytes of the budget aside;
+        // below 0, `own` lowers the limit
         private boolean draw(final long bytes, final long own) {
             long now = used.get();
             while (now - own + bytes <= limitBytes) {
@@ -461,6 +527,17 @@ public final class QueryMemory {
         private boolean isOldest(final long number) {
             final Long oldest = running.ceiling(0L);
             return oldest == null || oldest >= number;
+        }
+    }
+
+    /** Ends work run {@link #withoutWaiting} that found no room; it says nothing of the query, which goes on. */
+    public static final class NoRoomException extends RuntimeException {
+
+        private static final long serialVersionUID = 1L;
+
+        // no stack: it is thrown to be caught by the one that ran the work
+        private NoRoomException() {
+            super("no room in the query's memory", null, false, false);
         }
     }
 

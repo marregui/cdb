@@ -61,7 +61,11 @@ class JoinComputedKeyTest {
                     if (!random.percent(3)) {
                         row.longColumn("k", random.between(-900, 900));
                     }
-                    if (!random.percent(3)) {
+                    if (i == 0) {
+                        // the one value of the right that 700 times over still rounds to one of the left: 3 seeds in
+                        // 100 draw no other
+                        row.doubleColumn("d", 0.0);
+                    } else if (!random.percent(3)) {
                         // a third of the values round to 0.0 or -0.0
                         row.doubleColumn("d", random.between(-150, 150) / 100.0);
                     }

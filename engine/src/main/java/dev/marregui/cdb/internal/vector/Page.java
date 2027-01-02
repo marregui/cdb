@@ -154,10 +154,17 @@ public final class Page {
 
     /** Empties the page for a refill, keeping its vectors and their grown arrays. */
     public void clear() {
+        clear(null);
+    }
+
+    // clear of a page whose filler writes only the columns filled marks (all when null): the others are still empty
+    private void clear(final boolean[] filled) {
         size = 0;
         leftOut = 0L;
-        for (final Vector column : columns) {
-            column.clear();
+        for (int c = 0; c < columns.length; c++) {
+            if (filled == null || filled[c]) {
+                columns[c].clear();
+            }
         }
     }
 
@@ -175,8 +182,8 @@ public final class Page {
     /**
      * The page a cursor lends next, after it lent {@code lent} (null before the first): {@code lent} {@link #clear}ed
      * for its refill; under {@code -ea}, {@code lent} {@link #poison}ed and a new page instead, so a page kept past its
-     * loan reads poison. A new page's columns that {@code filled} marks (all when it is null) are sized full
-     * ({@link #allocateFull}).
+     * loan reads poison. The filler writes only the columns that {@code filled} marks (all when it is null): a new
+     * page's are sized full ({@link #allocateFull}), and the others, empty as they were made, are not cleared.
      */
     public static Page relend(final Page lent, final List<Field> fields, final boolean[] filled) {
         if (lent == null) {
@@ -186,7 +193,7 @@ public final class Page {
             lent.poison();
             return allocateFull(fields, filled);
         }
-        lent.clear();
+        lent.clear(filled);
         return lent;
     }
 

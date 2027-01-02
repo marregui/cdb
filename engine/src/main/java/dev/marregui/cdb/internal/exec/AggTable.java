@@ -250,14 +250,23 @@ final class AggTable {
     }
 
     /** Merges partials in frame order so group order and floating-point rounding do not depend on worker timing. */
+    @TestOnly
     void mergeFrames(final FrameInput source, final IntFunction<AggTable> work) {
         mergeFrames(source, work, work);
     }
 
-    /** The suffix starting at {@code firstFrame}, with the same frame boundaries and merge order as a full scan. */
-    void mergeFrames(final FrameInput source, final int firstFrame, final IntFunction<AggTable> work) {
-        final IntFunction<AggTable> suffix = frame -> work.apply(firstFrame + frame);
-        mergeFrames(source.context(), source.frames() - firstFrame, suffix, suffix);
+    /**
+     * {@link #mergeFrames(FrameInput, IntFunction, IntFunction)} of the frames from {@code firstFrame} on, with the
+     * same frame boundaries and merge order as a full scan.
+     */
+    void mergeFrames(
+            final FrameInput source,
+            final int firstFrame,
+            final IntFunction<AggTable> work,
+            final IntFunction<AggTable> again
+    ) {
+        mergeFrames(source.context(), source.frames() - firstFrame, frame -> work.apply(firstFrame + frame),
+                frame -> again.apply(firstFrame + frame));
     }
 
     /**
@@ -333,7 +342,7 @@ final class AggTable {
     void release() {
         holding.release();
         if (ahead != null) {
-            ahead.remove(aheadBytes);
+            ahead.removePartial(aheadBytes);
             aheadBytes = 0L;
         }
     }
@@ -348,7 +357,7 @@ final class AggTable {
             holding.set(bytes);
         } else if (bytes <= aheadBytes || ahead.addPartial(bytes - aheadBytes)) {
             if (bytes < aheadBytes) {
-                ahead.remove(aheadBytes - bytes);
+                ahead.removePartial(aheadBytes - bytes);
             }
             aheadBytes = bytes;
         } else {

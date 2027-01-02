@@ -24,7 +24,7 @@ import dev.marregui.cdb.internal.vector.Vector;
  * its rows from another's snapshot. A reader that takes frames gets such pages cut in frames, when they fill more than
  * one.</p>
  *
- * <p>What is kept counts as read ahead ({@link QueryMemory#addPartial}), up to {@link QueryMemory#mostKeptBytes}, which
+ * <p>What is kept counts as read ahead ({@link QueryMemory#addKept}), up to {@link QueryMemory#mostKeptBytes}, which
  * leaves the query the room its other rows need: without room for more, the query runs as if nothing were shared. It
  * stays until the last reader closes. Readers are built, started and closed by the query's thread; the frames are read
  * on any.</p>
@@ -225,7 +225,7 @@ final class SharedRows {
             }
             final Page mine = page.trimmed();
             final long pageBytes = mine.heapBytes();
-            if (keptBytes.addAndGet(pageBytes) > mostKeptBytes || !ahead.addPartial(pageBytes)) {
+            if (keptBytes.addAndGet(pageBytes) > mostKeptBytes || !ahead.addKept(pageBytes)) {
                 keptBytes.addAndGet(-pageBytes);
                 drop();
                 return false;

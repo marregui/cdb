@@ -158,12 +158,15 @@ would wait for ever. Only one waits, and the others end and give theirs back.
 > nobody ever eats. The kitchen's rule is: the cook who started first may wait, the other puts the eggs back and starts
 > again later. cdb does the same with bytes. The refused query gets an error that says other queries use the memory.
 
-Three cases bend the rules:
+Four cases bend the rules:
 
 - **Reading ahead** never refuses. `addAhead` answers false when the budget is full or the query's pages read ahead
   would pass a quarter of it, or 2 MiB for a query that streams its rows if that is less. The pages all queries read
   ahead share that quarter too. The reader stops, and the page is read later. The rows of a `WITH` query kept for its
-  next use count here as well (`addPartial`), up to `mostKeptBytes`.
+  next use count here as well (`addKept`), up to `mostKeptBytes`.
+- **The partial tables of a total** never refuse either. `addPartial` takes room in that quarter, then in the budget
+  while no more than half of it is in use, then in the query's first 1 MiB, and then answers false. The table is dropped
+  and made again in its turn.
 - **Sending** gives up the place in line. From the first row handed to a receiver, `startSending` stops the query from
   being the oldest for others, because a slow receiver could keep them out for as long as it likes. When it needs memory
   itself, it stands in line again.

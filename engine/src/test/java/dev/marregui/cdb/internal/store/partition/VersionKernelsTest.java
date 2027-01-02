@@ -220,6 +220,42 @@ class VersionKernelsTest {
         assertRefineTextOverEveryRowEqualsTheDefault(S);
     }
 
+    /// A value that one row holds is found wherever the row lies in a group of keys read at once, and wherever the
+    /// chunk starts and ends; a group without the value, and one of NULLs, keeps nothing.
+    @Test
+    void refineTextFindsASymbolThatOneRowHolds() throws IOException {
+        final int rows = 1_024;
+        final int[] places = {0, 1, 63, 64, 126, 127, 128, 129, 255, 256, 511, 512, 895, 896, 1_022, 1_023};
+        final TableDef def = new TableDef("t", List.of(new ColumnDef("s", CdbType.SYMBOL)), -1, PartitionBy.NONE,
+                List.of(), 0L);
+        final Path folder = Files.createDirectories(dir.resolve("rare"));
+        final SymbolTable symbols = SymbolTable.open(folder.resolve("s.sym"));
+        final ByteBuffer keys = buffer(rows * Integer.BYTES);
+        for (int r = 0; r < rows; r++) {
+            final boolean rare = Arrays.binarySearch(places, r) >= 0;
+            keys.putInt(symbols.intern(rare ? "row " + r : r % 3 == 0 ? null : "common"));
+        }
+        write(folder.resolve("s.d"), keys.array(), 0);
+        final Version version = open(folder, def, rows, List.of(symbols));
+        try {
+            for (final int place : places) {
+                for (final int from : new int[] {0, 1, 64, 127, 128}) {
+                    for (int n = 0; n <= rows - from; n++) {
+                        final int[] sel = unwritten(n);
+                        final int kept = version.refineText(0, from, n, sel, n, Compare.EQ, "row " + place);
+                        final boolean inside = place >= from && place < from + n;
+                        assertThat(kept).as("row %d from=%d n=%d", place, from, n).isEqualTo(inside ? 1 : 0);
+                        if (inside) {
+                            assertThat(sel[0]).as("row %d from=%d n=%d", place, from, n).isEqualTo(place - from);
+                        }
+                    }
+                }
+            }
+        } finally {
+            version.unmap();
+        }
+    }
+
     /// `refineLong`, the override and the default, keeps of a survivor set exactly the offsets the default keeps of
     /// every row of the window that are in the set, for every comparison: constants that make the zone map rule blocks
     /// out (NONE), in (ALL) and neither (SOME), NULL rows, and survivor sets that cross block borders.

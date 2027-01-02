@@ -63,8 +63,10 @@ public final class Version implements PartitionReader {
             ByteOrder.LITTLE_ENDIAN);
     private static final VarHandle BYTES_AS_INTS = MethodHandles.byteArrayViewVarHandle(int[].class,
             ByteOrder.LITTLE_ENDIAN);
-    // keys summed in one loop: on an M2 Max 0.23 ns a key against 0.58 a row, for a key one row in 1,000 holds
-    private static final int KEY_GROUP = 64;
+    // keys summed in one loop: with 64 on an M2 Max 0.23 ns a key against 0.58 a row, for a key one row in 1,000 holds.
+    // With 128 a query of one such key took 9 to 12 % less on four x86 machines, with 256 the same as with 128. Among
+    // 100 keys or fewer, where most groups hold the key, the loop alone took up to 10 % more than with 64 (2027-01-02)
+    private static final int KEY_GROUP = 128;
     private static final int NULL_UNKNOWN = 0;
     private static final int NULL_NONE = 1;
     private static final int NULL_SOME = 2;

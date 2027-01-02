@@ -11,9 +11,11 @@ import dev.marregui.cdb.internal.vector.QueryMemory;
  */
 final class AheadPages {
 
-    // what is counted now: changed by the workers and the consumer
+    // the pages counted now: changed by the workers and the consumer
     private final AtomicLong bytes = new AtomicLong();
     private final QueryMemory memory = QueryMemory.current();
+    // the partial tables counted now: changed by the workers and the consumer
+    private final AtomicLong partialBytes = new AtomicLong();
 
     /** Counts a page of {@code pageBytes}, true; false, counting nothing, when there is no room for it. */
     boolean add(final long pageBytes) {
@@ -24,22 +26,37 @@ final class AheadPages {
         return true;
     }
 
-    /** {@link #add} for a partial table's bytes, which no reader of the query's rows can keep waiting. */
+    /** {@link #add} for a page the query keeps to read again. */
+    boolean addKept(final long pageBytes) {
+        if (!memory.addKept(pageBytes)) {
+            return false;
+        }
+        bytes.addAndGet(pageBytes);
+        return true;
+    }
+
+    /** {@link #add} for a partial table's bytes, which may have room where a page has none. */
     boolean addPartial(final long tableBytes) {
         if (!memory.addPartial(tableBytes)) {
             return false;
         }
-        bytes.addAndGet(tableBytes);
+        partialBytes.addAndGet(tableBytes);
         return true;
     }
 
-    /** Counts every page still counted no more; called once no worker of the cursor runs. */
+    /** Counts every page and table still counted no more; called once no worker of the cursor runs. */
     void release() {
         remove(bytes.get());
+        removePartial(partialBytes.get());
     }
 
     void remove(final long pageBytes) {
         bytes.addAndGet(-pageBytes);
         memory.removeAhead(pageBytes);
+    }
+
+    void removePartial(final long tableBytes) {
+        partialBytes.addAndGet(-tableBytes);
+        memory.removePartial(tableBytes);
     }
 }

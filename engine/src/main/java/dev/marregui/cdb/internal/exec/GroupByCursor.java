@@ -19,8 +19,8 @@ import dev.marregui.cdb.internal.vector.Vector;
  */
 final class GroupByCursor implements Cursor {
 
-    // counts the partials of a join's frames: a key of its right side may give each of them every group, which would
-    // take the table's memory once per thread. A scan's partials are the query's own
+    // counts the partials not merged yet: each frame may hold every group, which would take the table's memory once per
+    // thread
     private final AheadPages ahead = new AheadPages();
     private final Cursor child;
     private final List<Field> fields;
@@ -178,15 +178,11 @@ final class GroupByCursor implements Cursor {
             }
             return;
         }
-        if (framed instanceof ExchangeCursor) {
-            table.mergeFrames(input, frame -> partial(input, frame, null));
-        } else {
-            try {
-                table.mergeFrames(input, frame -> crowded ? null : partial(input, frame, ahead),
-                        frame -> alone(input, frame));
-            } finally {
-                ahead.release();
-            }
+        try {
+            table.mergeFrames(input, frame -> crowded ? null : partial(input, frame, ahead),
+                    frame -> alone(input, frame));
+        } finally {
+            ahead.release();
         }
         // the groups are complete: what a join below holds is let go before the first of them leaves
         child.close();

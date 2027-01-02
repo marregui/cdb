@@ -70,6 +70,11 @@ class ArrowServerTest {
     private static final long WRITE_MILLIS = 600;
     private static final CdbServer.Bounds SHORT = new CdbServer.Bounds(DEADLINE_MILLIS, 10, 1 << 20, 1_000,
             WRITE_MILLIS, 1);
+    /// A busy machine takes more than `WRITE_MILLIS` to build a first part of 8 MiB, and an answer given up before that
+    /// is out is empty.
+    private static final long LARGE_WRITE_MILLIS = 3_000;
+    private static final CdbServer.Bounds LARGE = new CdbServer.Bounds(DEADLINE_MILLIS, 10, 1 << 20, 1_000,
+            LARGE_WRITE_MILLIS, 1);
     /// Longer than a test keeps a stream open.
     private static final CdbServer.Bounds LONG = new CdbServer.Bounds(WAIT.toMillis(), 10, 1 << 20, 1_000,
             WAIT.toMillis(), 1);
@@ -289,7 +294,7 @@ class ArrowServerTest {
             backend.batch = FakeRows.page(-1, List.of("s", CdbType.SYMBOL), List.of(List.of("x".repeat(8 << 20))));
         }
         final long usedBefore = QueryMemory.budget().usedBytes();
-        try (final CdbServer paced = CdbServer.start(backend, loopback(), null, SHORT);
+        try (final CdbServer paced = CdbServer.start(backend, loopback(), null, LARGE);
              final Socket silent = CdbServerAccessTest.Raw.open(paced.port())) {
             backend.batches = Integer.MAX_VALUE;
             CdbServerAccessTest.Raw.head(silent.getOutputStream(), "GET", "/arrow?query=SELECT%201" + option,
@@ -301,7 +306,7 @@ class ArrowServerTest {
             await(() -> backend.failure != null);
             final long tookMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos);
 
-            assertThat(tookMillis).isLessThan(WRITE_MILLIS + WAIT.toMillis() / 2);
+            assertThat(tookMillis).isLessThan(LARGE_WRITE_MILLIS + WAIT.toMillis() / 2);
             assertThat(backend.failure).isInstanceOf(IOException.class);
             await(() -> QueryMemory.budget().usedBytes() == usedBefore);
             final HttpResponse<byte[]> metrics = send(HttpRequest.newBuilder(

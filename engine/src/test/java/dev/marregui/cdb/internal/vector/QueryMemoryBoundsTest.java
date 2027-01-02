@@ -40,9 +40,52 @@ class QueryMemoryBoundsTest {
         memory.startSending();
         memory.settle(0L);
         assertThat(memory.addAhead(Long.MAX_VALUE)).isTrue();
+        assertThat(memory.addKept(Long.MAX_VALUE)).isTrue();
         assertThat(memory.addPartial(Long.MAX_VALUE)).isTrue();
+        memory.removePartial(Long.MAX_VALUE);
         assertThat(memory.mostKeptBytes()).isEqualTo(Long.MAX_VALUE);
         assertThat(memory.heldBytes()).isZero();
+    }
+
+    /// A partial table has room in the share of what is read ahead, then while half the budget is free, then in the
+    /// query's free bytes; what the query holds itself has room beside its partial tables. All of it is given back.
+    @Test
+    void aPartialTableHasRoomPastTheShareOfWhatIsReadAhead() {
+        final long limitBytes = 8L * FREE;
+        final QueryMemory.Budget budget = new QueryMemory.Budget(limitBytes);
+        QueryMemory.scoped(budget, () -> {
+            final QueryMemory memory = QueryMemory.current();
+            assertThat(memory.addPartial(limitBytes / 4L)).isTrue();
+            assertThat(memory.addAhead(1L)).isFalse();
+            assertThat(memory.addKept(1L)).isFalse();
+            assertThat(memory.addPartial(limitBytes / 4L)).isTrue();
+            assertThat(budget.usedBytes()).isEqualTo(limitBytes / 2L);
+            assertThat(memory.addPartial(FREE + 1L)).isFalse();
+            assertThat(memory.addPartial(FREE)).isTrue();
+            assertThat(memory.addPartial(1L)).isFalse();
+            assertThat(budget.usedBytes()).isEqualTo(limitBytes / 2L);
+            memory.add(FREE + limitBytes);
+            memory.remove(FREE + limitBytes);
+            memory.removePartial(limitBytes / 2L);
+            assertThat(budget.usedBytes()).isEqualTo(FREE);
+            memory.removePartial(FREE);
+            assertThat(budget.usedBytes()).isZero();
+            assertThat(memory.addAhead(limitBytes / 4L)).isTrue();
+            memory.removeAhead(limitBytes / 4L);
+            // all that is counted goes as the operators end, and once: the free bytes have room again
+            for (int turn = 0; turn < 2; turn++) {
+                assertThat(memory.addPartial(limitBytes / 4L)).isTrue();
+                assertThat(memory.addPartial(limitBytes / 4L)).isTrue();
+                memory.add(FREE / 2L);
+                assertThat(memory.addPartial(FREE / 2L + 1L)).isFalse();
+                assertThat(memory.addPartial(FREE / 2L)).isTrue();
+                memory.settle(0L);
+                memory.settle(0L);
+                assertThat(budget.usedBytes()).isZero();
+            }
+            return null;
+        });
+        assertThat(budget.usedBytes()).isZero();
     }
 
     /// The oldest query waits for a younger one to give its bytes back, also once it has started to send. While it

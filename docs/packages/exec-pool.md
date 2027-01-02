@@ -47,8 +47,9 @@ A worker's loop is `take()`, `claimNext()`, `run(frame)`: find the oldest job wi
 frame, run it, look again. It goes back to the queue after every frame, so a worker is never tied to one query.
 
 The thread that submitted the job is its *consumer*. It calls `await(0)`, `await(1)` and so on, each frame once. When
-the awaited frame has not started, the consumer runs it itself. When it is running elsewhere, the consumer parks until
-the runner wakes it, and looks at its cancel every 10 ms meanwhile.
+the awaited frame has not started, the consumer runs it itself. When it is running elsewhere, the consumer runs other
+frames if the results are small, as told below, and then parks until the runner wakes it. It looks at its cancel every
+10 ms meanwhile.
 
 Two rules follow, and both matter to an operator's author:
 
@@ -62,6 +63,16 @@ nothing to claim. So `submit` takes a test for a small result, and the window is
 passes it. The thread that makes the first larger one puts the window back to `threads + 1`, for the rest of the job,
 before it takes another frame. So no more large partials wait than before. `AggTable.mergeFrames` calls a partial of at
 most 128 KiB small.
+
+The pool has one thread fewer than the machine has cores, as the consumer works too. While the results are small and a
+worker still runs the frame the consumer awaits, the consumer claims the next free frame in the window and runs it,
+instead of parking. On a machine of 4 cores that is a quarter of the work. Once a result is not small, the consumer
+parks as in any other job: the merge then takes long, and must not wait for a frame the consumer has just begun. A plain
+`submit` never does this, as a consumer that stops early, at a `LIMIT`, would run a frame nobody reads.
+
+Such a frame must not wait for memory: the partials that are done give theirs back when they are merged, and it is the
+consumer that merges. So it runs in `QueryMemory.withoutWaiting`. Where there is no room, its work is dropped, the frame
+is unclaimed again, and the consumer runs it when its turn comes, with all frames before it merged.
 
 `await` gives a result out once and lets go of it, so a partial that has been merged can be freed while later ones run.
 

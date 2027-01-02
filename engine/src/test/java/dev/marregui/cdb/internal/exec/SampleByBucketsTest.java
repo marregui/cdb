@@ -6,6 +6,7 @@ import java.util.concurrent.atomic.AtomicLong;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 
 import dev.marregui.cdb.CdbType;
@@ -79,6 +80,25 @@ class SampleByBucketsTest {
         }
         final long read = check(CdbType.TIMESTAMP, times, 1, "m", List.of(), List.of(COUNT, SUM));
         assertThat(read).isBetween((long) times.length, times.length + 2L * (times.length / FRAME_ROWS));
+    }
+
+    /// A month and a year have no length of their own, and a bucket of nanoseconds none in microseconds: however many
+    /// rows such a bucket holds, every timestamp is read.
+    @ParameterizedTest
+    @CsvSource({"TIMESTAMP, 1, M, 30000000", "TIMESTAMP, 1, y, 400000000", "TIMESTAMP_NS, 1, M, 30000000000",
+        "TIMESTAMP_NS, 1, y, 400000000000", "TIMESTAMP_NS, 40000, n, 1"})
+    void unitsWithoutAStrideInMicrosReadEveryTimestamp(
+            final CdbType type,
+            final long count,
+            final String unit,
+            final long step
+    ) {
+        final long[] times = new long[100_000];
+        for (int i = 0; i < times.length; i++) {
+            times[i] = i * step;
+        }
+        assertThat(check(type, times, count, unit, List.of(), List.of(COUNT, SUM)))
+                .isGreaterThanOrEqualTo(times.length);
     }
 
     /// An aggregate or a key that reads the timestamp is given every one.
