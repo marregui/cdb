@@ -71,6 +71,14 @@ class DayCastTest {
         }
     }
 
+    /// `date_trunc` by a day is that day too, and by another unit it is compared as it is written.
+    @ParameterizedTest
+    @CsvSource({"day, ts, 3", "day, n, 3", "hour, ts, 1", "week, ts, 0"})
+    void aTruncatedTimeIsComparedByItsUnit(final String unit, final String column, final long expected) {
+        assertThat(cdb.run("SELECT count(*) FROM t WHERE date_trunc('" + unit + "', " + column + ") = '2026-06-02'")
+                .getLong(0, 0)).isEqualTo(expected);
+    }
+
     /// A change takes the rows of its days alone, with a constant in nanoseconds too.
     @Test
     void aDeleteTakesItsDaysAlone() {

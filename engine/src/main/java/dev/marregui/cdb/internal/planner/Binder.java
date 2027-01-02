@@ -222,17 +222,16 @@ final class Binder {
     }
 
     private static boolean isDay(final Ast.Expr expr) {
-        return expr instanceof Ast.Cast(final Ast.Expr _, final String type, final int _)
-                && "DATE".equalsIgnoreCase(type);
+        return expr instanceof final Ast.Cast cast && "DATE".equalsIgnoreCase(cast.type());
     }
 
     // the day a date with a zone and no time names, a parameter's or a text's, as Java's drivers send one; else null
     private static String namedDay(final Ast.Expr expr) {
-        if (!(expr instanceof Ast.Literal(final Object value, final int pos))) {
+        if (!(expr instanceof final Ast.Literal literal)) {
             return null;
         }
-        final String day = Parser.WIRE_TEXTS.isBound() ? Parser.WIRE_TEXTS.get().day(pos) : null;
-        if (day != null || !(value instanceof final String text)) {
+        final String day = Parser.WIRE_TEXTS.isBound() ? Parser.WIRE_TEXTS.get().day(literal.pos()) : null;
+        if (day != null || !(literal.value() instanceof final String text)) {
             return day;
         }
         final Matcher zoned = ZONED_DAY.matcher(text);
@@ -253,17 +252,15 @@ final class Binder {
             default -> function;
         } : function;
         if (NullAsFalse.RULE.isBound()
-                || !(args.get(second ? 1 : 0) instanceof Bound.Call(final String floor, final List<Bound> of,
-                                                                   final CdbType type))
-                || !"date_trunc".equals(floor) || !DAY.equals(of.getFirst()) || type != CdbType.TIMESTAMP
-                || !(of.getLast() instanceof final Bound.Column column)
-                || !(args.get(second ? 0 : 1) instanceof Bound.Constant(final Long day, final CdbType unit))
-                || unit != CdbType.TIMESTAMP || Math.floorMod(day, Civil.DAY_MICROS) != 0
-                || day > Long.MAX_VALUE - Civil.DAY_MICROS) {
+                || !(args.get(second ? 1 : 0) instanceof final Bound.Call floor)
+                || !"date_trunc".equals(floor.function()) || !DAY.equals(floor.args().getFirst())
+                || !(floor.args().getLast() instanceof final Bound.Column column) || column.type() != CdbType.TIMESTAMP
+                || !(args.get(second ? 0 : 1) instanceof final Bound.Constant from) || from.type() != CdbType.TIMESTAMP
+                || !(from.value() instanceof final Long day) || Math.floorMod(day, Civil.DAY_MICROS) != 0) {
             return null;
         }
-        final Bound from = new Bound.Constant(day, type);
-        final Bound next = new Bound.Constant(day + Civil.DAY_MICROS, type);
+        // a constant comes from a text, whose last year is 9999
+        final Bound next = new Bound.Constant(Math.addExact(day, Civil.DAY_MICROS), CdbType.TIMESTAMP);
         return switch (comparison) {
             case "=" -> test("and", test(">=", column, from), test("<", column, next));
             case ">=", "<" -> test(comparison, column, from);
@@ -296,18 +293,17 @@ final class Binder {
      */
     private static boolean isDouble(final Ast.Expr expr) {
         return switch (expr) {
-            case Ast.Literal(final Object value, final int pos) -> value instanceof Double
-                    && Parser.WIRE_TEXTS.isBound() && Parser.WIRE_TEXTS.get().isDouble(pos);
-            case Ast.Cast(final Ast.Expr _, final String type, final int pos) -> {
-                final CdbType to = Ddl.type(type, pos);
+            case final Ast.Literal literal -> literal.value() instanceof Double
+                    && Parser.WIRE_TEXTS.isBound() && Parser.WIRE_TEXTS.get().isDouble(literal.pos());
+            case final Ast.Cast cast -> {
+                final CdbType to = Ddl.type(cast.type(), cast.pos());
                 yield to == CdbType.DOUBLE || to == CdbType.DOUBLE_ARRAY;
             }
-            case Ast.Unary(final String _, final Ast.Expr operand, final int _) -> isDouble(operand);
-            case Ast.Binary(final String _, final Ast.Expr left, final Ast.Expr right, final int _) ->
-                    isDouble(left) || isDouble(right);
+            case final Ast.Unary unary -> isDouble(unary.operand());
+            case final Ast.Binary binary -> isDouble(binary.left()) || isDouble(binary.right());
             case final Ast.Call call -> call.args().stream().anyMatch(Binder::isDouble);
-            case Ast.Case(final Ast.Expr _, final List<Ast.When> whens, final Ast.Expr otherwise, final int _) ->
-                    otherwise != null && isDouble(otherwise) || whens.stream().anyMatch(w -> isDouble(w.value()));
+            case final Ast.Case choice -> choice.otherwise() != null && isDouble(choice.otherwise())
+                    || choice.whens().stream().anyMatch(w -> isDouble(w.value()));
             default -> false;
         };
     }
@@ -455,7 +451,7 @@ final class Binder {
             textsAsNumbers(function, out, pos);
         }
         out.replaceAll(NullAsFalse::constant);
-        final Bound ofDay = compares && out.size() == 2 ? ofDay(function, out)
+        final Bound ofDay = compares ? ofDay(function, out)
                 : "between".equals(function) ? betweenDays(out) : null;
         return ofDay != null ? ofDay : new Bound.Call(function, List.copyOf(out), type(function, out, pos));
     }

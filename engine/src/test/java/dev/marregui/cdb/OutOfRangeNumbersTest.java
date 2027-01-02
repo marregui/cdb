@@ -78,6 +78,8 @@ class OutOfRangeNumbersTest {
             (CASE WHEN true THEN 2.5::DOUBLE END)::LONG;  2
             (CASE WHEN true THEN 2.5 ELSE 1::DOUBLE END)::LONG;  2
             (2.5 + 1::LONG - 1)::LONG;                  3
+            (l::DOUBLE * 2.5)::LONG;                    2
+            length((2.5::DOUBLE)::VARCHAR)::LONG;       3
             (ARRAY[2.5, 1]::LONG[])[1];                 3
             (ARRAY[2.5::DOUBLE, 1]::LONG[])[1];         2
             (ARRAY[2.5]::DOUBLE[]::LONG[])[1];          2
