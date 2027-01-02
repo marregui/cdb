@@ -78,7 +78,7 @@ class JsonColumnsTest {
     }
 
     /// Every type over a right value, a text holding one, a wrong kind, JSON null and a missing member: what does not
-    /// convert is NULL (a text that is no BOOLEAN reads false), never an error, and no row is lost.
+    /// convert is NULL, never an error, and no row is lost.
     @ParameterizedTest
     @CsvSource(delimiter = '|', value = {
             "long | 7 | 7", "long | \"7\" | 7", "long | 1.5 | ''", "long | \"x\" | ''", "long | true | ''",
@@ -87,7 +87,7 @@ class JsonColumnsTest {
             "double | 1.5 | 1.5", "double | 2 | 2.0", "double | \"1e3\" | 1000.0", "double | \"x\" | ''",
             "double | null | ''", "double | [] | ''",
             "boolean | true | true", "boolean | false | false", "boolean | \"true\" | true", "boolean | null | ''",
-            "boolean | \"x\" | false",
+            "boolean | \"x\" | ''", "boolean | \"off\" | false",
             "varchar | \"a\\nb\" | 'a\nb'", "varchar | \"\" | ''", "varchar | 7 | 7", "varchar | true | true",
             "varchar | null | ''", "varchar | [1,2] | [1,2]", "varchar | {\"k\":1} | {\"k\":1}",
             "symbol | \"s\" | s", "symbol | null | ''",

@@ -3,9 +3,13 @@ package dev.marregui.cdb.internal.exec;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.logging.Handler;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -434,6 +438,42 @@ class ViewDriftTest {
         try (final Db db = new Db(root)) {
             db.run("ALTER TABLE t RENAME COLUMN other TO v");
             assertThat(db.status("w").reason()).isNull();
+        }
+    }
+
+    /// A view that was not planned before and still is not is named in the log of each process that opens the store;
+    /// one that is planned is not.
+    @Test
+    void aStoreThatOpensLogsTheViewsItCannotPlan() {
+        try (final Db db = open()) {
+            db.run("ALTER TABLE t RENAME COLUMN v TO other");
+        }
+        final List<String> logged = new CopyOnWriteArrayList<>();
+        final Handler handler = new Handler() {
+            @Override
+            public void publish(final LogRecord record) {
+                logged.add(record.getMessage());
+            }
+
+            @Override
+            public void flush() {
+            }
+
+            @Override
+            public void close() {
+            }
+        };
+        final Logger logger = Logger.getLogger(ViewRunner.class.getName());
+        logger.addHandler(handler);
+        try (final Db db = new Db(root)) {
+            ViewRunner.revalidateAll(db.store);
+            assertThat(logged).singleElement().asString().contains("[view=w, reason=").contains("column=v");
+            db.run("ALTER TABLE t RENAME COLUMN other TO v");
+            logged.clear();
+            ViewRunner.revalidateAll(db.store);
+            assertThat(logged).isEmpty();
+        } finally {
+            logger.removeHandler(handler);
         }
     }
 

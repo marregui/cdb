@@ -111,11 +111,25 @@ public sealed interface Ast {
     record SampleBy(long count, String unit, List<String> fill, boolean alignToCalendar) {
     }
 
-    record OrderItem(Expr expr, boolean descending) {
+    /** {@code x [ASC|DESC] [NULLS FIRST|LAST]}. */
+    record OrderItem(Expr expr, boolean descending, boolean nullsFirst) {
+
+        /** An item that does not say where its NULLs go: last ascending, first descending. */
+        public OrderItem(final Expr expr, final boolean descending) {
+            this(expr, descending, descending);
+        }
     }
 
-    /** {@code LIMIT n} has {@code hi} null; {@code LIMIT a, b} both. A negative {@code n} counts from the end. */
-    record Limit(Expr lo, Expr hi) {
+    /**
+     * {@code LIMIT n} has {@code hi} null; {@code LIMIT a, b} both. A negative {@code n} counts from the end.
+     * {@code LIMIT ALL}, and {@code OFFSET m} alone, have {@code lo} null; without {@code OFFSET}, {@code offset} is.
+     */
+    record Limit(Expr lo, Expr hi, Expr offset) {
+
+        /** A limit without {@code OFFSET}. */
+        public Limit(final Expr lo, final Expr hi) {
+            this(lo, hi, null);
+        }
     }
 
     /**
@@ -344,7 +358,11 @@ public sealed interface Ast {
     record Unary(String op, Expr operand, int pos) implements Expr {
     }
 
-    /** {@code + - * / % || -> ->> = != <> < <= > >= and or}; {@code <>} is written {@code !=}. */
+    /**
+     * {@code + - * / % || -> ->> = != <> < <= > >= and or}; {@code <>} is written {@code !=}. {@code distinct_from} and
+     * {@code not_distinct_from} are {@code IS [NOT] DISTINCT FROM}, and {@code IS [NOT] TRUE}, {@code FALSE} and
+     * {@code UNKNOWN} with that constant of type BOOLEAN to the right, NULL for {@code UNKNOWN}.
+     */
     record Binary(String op, Expr left, Expr right, int pos) implements Expr {
     }
 

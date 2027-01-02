@@ -7,19 +7,18 @@ import java.util.List;
 import dev.marregui.cdb.Uuids;
 import dev.marregui.cdb.internal.plan.Plan;
 import dev.marregui.cdb.internal.store.partition.ExternalParquet;
-import dev.marregui.cdb.internal.store.schema.Compare;
 import dev.marregui.cdb.internal.vector.Vector;
 
 /**
  * The terms of a file scan against the smallest and largest value of a column in a part of the file. A comparison with
- * NULL keeps no row unless it is {@code !=}, so NULLs never keep a part that its values exclude.
+ * NULL keeps no row, so NULLs never keep a part that its values exclude, and a part of NULLs alone is never read.
  */
 record FileTerms(List<Plan.ScanTerm> terms) implements ExternalParquet.GroupFilter {
 
     @Override
     public boolean bounds(final int column) {
         for (final Plan.ScanTerm t : terms) {
-            if (t.column() == column && t.op() != Compare.NE) {
+            if (t.column() == column) {
                 return true;
             }
         }
@@ -29,7 +28,7 @@ record FileTerms(List<Plan.ScanTerm> terms) implements ExternalParquet.GroupFilt
     @Override
     public boolean mayMatch(final int column, final Vector range) {
         for (final Plan.ScanTerm t : terms) {
-            if (t.column() == column && t.op() != Compare.NE && (range == null || !mayMatch(t, range))) {
+            if (t.column() == column && (range == null || !mayMatch(t, range))) {
                 return false;
             }
         }
@@ -56,6 +55,7 @@ record FileTerms(List<Plan.ScanTerm> terms) implements ExternalParquet.GroupFilt
         final int max = compare(range, 1, term);
         return switch (term.op()) {
             case EQ -> min <= 0 && max >= 0;
+            // a range of one value may be that of two texts whose bytes were no UTF-8
             case NE -> true;
             case LT -> min < 0;
             case LE -> min <= 0;

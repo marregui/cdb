@@ -327,7 +327,7 @@ ORDER BY e.ts, s.pos;
 |---|---|
 | a name | the member's key, matched with its case: `qty` does not read `Qty`. As a column's name its case does not count, so `n` and `N` in one list are one name twice. In double quotes it may hold any character: `"ship.to"` is the member `ship.to`, not a path |
 | a type | any type of a table's column but `BINARY`. `JSON` is `value -> 'name'`, `VARCHAR` is `value ->> 'name'`, another type is `(value ->> 'name')::TYPE`. The query gives what it gives with these written out |
-| a missing member, a JSON `null`, a value that does not convert | `NULL`: `1.5` and `"x"` as `LONG` are `NULL`, `"4"` is 4. As `BOOLEAN`, any value but `true` is `false`. As `JSON`, a `null` stays a JSON `null`, which `IS NULL` does not match |
+| a missing member, a JSON `null`, a value that does not convert | `NULL`: `1.5` and `"x"` as `LONG` are `NULL`, `"4"` is 4. As `BOOLEAN`, `"yes"` is true and `"x"` is `NULL`: [the words](cdb-sql.md#144-types-and-casts). As `JSON`, a `null` stays a JSON `null`, which `IS NULL` does not match |
 | one column only | an element that is no object is taken itself: `json_each([1, 2, 3] COLUMNS(n LONG))` gives three numbers |
 | `*` and `s.*` | the named columns, in the order written |
 | `pos`, `key`, `value` | still there by name; a named column called like one of them hides it |
@@ -379,7 +379,7 @@ WHERE json_array_length(payload -> 'samples') > 0;
 | `SELECT` | one expression with at least one [aggregate](cdb-sql.md#146-functions): `sum(…)`, `max(…) - min(…)`. For the first element's value write `first(s.value)` |
 | `FROM` | `json_each(…)`, and more of them with `CROSS JOIN`, `JOIN … ON` or `LEFT JOIN … ON true`. No table |
 | `WHERE` | a condition on the elements and the row |
-| a row without elements | the aggregate of no rows: `count` and `count_if` are 0, `first` and `last` of a condition `false`, the others `NULL`: `coalesce((SELECT json_array_agg(…) …), [])` gives an empty array |
+| a row without elements | the aggregate of no rows: `count` and `count_if` are 0, the others `NULL`: `coalesce((SELECT json_array_agg(…) …), [])` gives an empty array |
 | a name | first a column of `json_each` (`pos`, `key`, `value` and those of its `COLUMNS`), then a column of the row. Write the table's alias where both have it |
 | refused | `GROUP BY`, `HAVING`, `ORDER BY`, `LIMIT`, `DISTINCT` after `SELECT`, `WITH`, `UNION`, window functions, `IN (SELECT …)`, random values, an aggregate of the query around it |
 
@@ -481,7 +481,8 @@ SELECT JSON: 5 = 5.0 AS number, JSON: "5" = 5 AS text_and_number, JSON: true = '
 ```
 
 The second query gives `true`, `false`, `false`. `<`, `<=`, `>`, `>=` and `BETWEEN` order two numbers by value and two
-strings by their characters. Any other pair, such as a string and a number, has no order and gives `false`.
+strings by their characters. Any other pair, such as a string and a number, has no order and gives `false`. With a SQL
+`NULL` on either side every comparison is `NULL`, as [for every type](cdb-sql.md#42-null-the-missing-value).
 
 A text that itself holds an object or an array is refused in a comparison, as in `payload = '{"a":1}'`: as a string it
 would equal no document. Write the document inline or with `JSON:`, cast the text with `::JSON`, or compare the text
@@ -544,7 +545,7 @@ member you read now and then: the column takes disk space and time on each write
 |---|---|
 | What may stand in the parentheses | one lookup in a JSON column of the same table: `->`, `->>`, `json_extract` or `json_extract_json`, with constant names, indexes and path. A chain such as `doc -> 'samples' -> 0 ->> 'rpm'` is one lookup. It may stand in a `CAST` to the column's own type |
 | Which value the column gets | what `CAST(lookup AS type)` gives in a query on the same document |
-| When the value is `NULL` | a missing path, JSON `null`, a document that is `NULL`, and a value that is no value of the column's type, such as `"fast"` for a `DOUBLE`. The row is stored. For a `BOOLEAN`, any value but `true` is `false`; a missing one is `NULL`, or `false` in a column [made before 1.17.0](upgrading.md#32-a-boolean-made-before-1170) |
+| When the value is `NULL` | a missing path, JSON `null`, a document that is `NULL`, and a value that is no value of the column's type, such as `"fast"` for a `DOUBLE` or a `BOOLEAN`. The row is stored. A `BOOLEAN` column [made before 1.17.0](upgrading.md#32-a-boolean-made-before-1170) has `false` for a missing value and for any but `true` |
 | Which types | every column type except the arrays, `DOUBLE[]` and `LONG[]`, and `BINARY`. The designated timestamp cannot be generated; a `DEDUP` key can |
 | Can you write one | no: `INSERT` with its name in the column list, `UPDATE … SET`, HTTP, line protocol and the embedded appender refuse it by name. An `INSERT` without a column list takes the other columns |
 | What an `UPDATE` of the document does | computes the columns again. A document that a `DEDUP` key is generated from cannot be updated |

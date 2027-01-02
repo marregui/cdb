@@ -18,7 +18,7 @@ class SymbolEqualityTest {
     @TempDir
     private Path root;
 
-    /// Each form counts the rows its text comparison counts, NULL rows matching neither `=` nor `in`.
+    /// Each form counts the rows its text comparison counts, NULL rows matching none of them.
     @Test
     void equalityByKeyMatchesEqualityByText() {
         try (final Cdb cdb = Cdb.open(root)) {
@@ -27,9 +27,9 @@ class SymbolEqualityTest {
                     + " (null, 3.0, '2026-01-02T00:00:00Z'), ('A', 4.0, '2026-01-02T01:00:00Z')");
             assertThat(count(cdb, "sym = 'A' or price > 100")).isEqualTo(2);
             assertThat(count(cdb, "'A' = sym or price > 100")).isEqualTo(2);
-            assertThat(count(cdb, "sym != 'A' or price > 100")).isEqualTo(2);
+            assertThat(count(cdb, "sym != 'A' or price > 100")).isEqualTo(1);
             assertThat(count(cdb, "sym in ('A', 'B') or price > 100")).isEqualTo(3);
-            assertThat(count(cdb, "sym not in ('A') or price > 100")).isEqualTo(2);
+            assertThat(count(cdb, "sym not in ('A') or price > 100")).isEqualTo(1);
             assertThat(count(cdb, "sym = 'Z' or price > 100")).isZero();
             assertThat(count(cdb, "sym in ('Z') or price > 100")).isZero();
             cdb.run("insert into t values ('Z', 5.0, '2026-01-03T00:00:00Z')");

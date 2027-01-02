@@ -148,7 +148,8 @@ so code that asks only those two passes it by: ask `isVariable()` to move a valu
 ordering or hashing one. `BinaryColumn` holds the values of a vector and `BinaryFns` the functions. A
 `BINARY` column needs `_meta` format 8. A table is written in the lowest format that has all it declares; one with
 `COMPRESSION ON` needs format 9, the table of a materialised view format 10, and one with a `BOOLEAN` column that can
-be NULL format 11.
+be NULL format 11. So does a view whose query would answer otherwise under the rules of 1.16
+([decision](../adr/0041-cdb-postgresql-answers.md)).
 
 `JSON` is stored, read and compared as `VARCHAR` (`CdbType.isVarchar()`). The schema lives once per column in `_meta`
 formats 3 to 11, with a marker for pending history validation. cdb still reads definitions in formats 1 and 2. Schema
@@ -222,7 +223,7 @@ The scan avoids work in five ways:
 | Newest first | `LATEST ON` and `ORDER BY ts DESC` scan from the newest partition. An `ASOF JOIN` looks back so for the last right rows before its left starts. |
 | Spans of a join | A join that bounds the right's time by the left's rows reads a much smaller left first, then only the right rows in its spans. |
 
-A cursor may lend its page instead of handing over a new one (`Cursor.borrow()`). Only eleven classes may
+A cursor may lend its page instead of handing over a new one (`Cursor.borrow()`). Only twelve classes may
 borrow, and a test holds the list ([ADR 0009](../adr/0009-cdb-page-borrow.md)).
 
 **Parallel queries.** A scan with its filters and projections is cut into frames of 65,536 rows. Each frame is a
@@ -506,6 +507,7 @@ test prints: `CDB_ASOF_SEED0=7` is `-Dcdb.asof.seed0=7`. One rule in `build.grad
 | `StoreLincheckTest` | Appends, `DELETE`, `TRUNCATE`, `DROP PARTITION`, `DROP TABLE`, `DROP COLUMN`, `RENAME COLUMN` and `count()` are linearizable (Lincheck). | |
 | `ParallelEquivalenceTest` | Pools of 0, 1, 3 and 11 workers give the same answers. | `CDB_PARALLEL_SEED0`, `CDB_PARALLEL_SEED1` |
 | `SqlDifferentialTest` | Generated statements of every query kind answer as DuckDB does; `CDB_SQL_STATEMENTS` raises their number, 4,000 by default. `SqlTimeLoopsTest` checks `SAMPLE BY`, `LATEST ON` and `NULL` against plain loops, `SqlQuestDbRulesTest` keeps the answers in which cdb differs from DuckDB on purpose. | `CDB_SQL_SEED0`, `CDB_SQL_SEED1` |
+| `PostgresAnswersTest` | Statements answer as PostgreSQL does. `postgres/answers.tsv` keeps its answers, and `postgres/differences.txt` the statements in which cdb differs on purpose. | |
 | `CompressedPartitionPowerCutTest` | A power cut at any point of a change to compressed partitions opens to a state some commit answered. | |
 | `AnswerDigestTest` | Answers pinned by SHA-256 on pools of 1, 2 and 11 workers. | |
 | `PageBorrowTest`, task `testPageReuse` | A page kept past its loan reads poison; the task runs again with the lender refilling one page. | |
@@ -514,7 +516,7 @@ test prints: `CDB_ASOF_SEED0=7` is `-Dcdb.asof.seed0=7`. One rule in `build.grad
 | `VarianceTest` | Sample and population statistics, nulls, extreme values and merges across partitions. | |
 | `CorpusParseTest` | A corpus of query shapes parses; skipped unless `CDB_CORPUS` names the corpus. | |
 | `CdbLayersTest` | A class uses only its own package and those below it, the public packages' signatures name no internal type, and the server names only the API, `internal.json`, `internal.request` and `internal.entry`. | |
-| `CdbArchitectureTest` | Only the eleven classes of section 3 call `Cursor.borrow()`. | |
+| `CdbArchitectureTest` | Only the twelve classes of section 3 call `Cursor.borrow()`. | |
 | `CdbThreadConfinementTest` | Only the eleven classes named in section 5 create threads. | |
 | `ViewPowerCutTest`, `ViewsTest` | A view answers its query after a power cut, and more than 1,024 dropped days join no kept one. Every sixth point of the disk's work is tried; with `CDB_POWERCUT_FULL=true`, which CI runs every night, every point. | `CDB_POWERCUT_SEED` |
 | `ViewDirtyCommitTest`, `ViewDirtyPowerCutTest` | Every way to change a table marks the views over it, and no mark is lost by a power cut. | |

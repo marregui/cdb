@@ -41,8 +41,8 @@ public final class Folds {
         return isValue(value) ? sum + value : sum;
     }
 
-    /** {@code sum} with {@code value} added, unchanged for NULL; wraps on overflow, as a long does. */
+    /** {@code sum} with {@code value} added, unchanged for NULL; an error when the sum leaves the range of a LONG. */
     public static long plus(final long sum, final long value) {
-        return isValue(value) ? sum + value : sum;
+        return isValue(value) ? Arithmetic.longOp(Arithmetic.ADD, sum, value) : sum;
     }
 }

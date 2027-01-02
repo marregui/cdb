@@ -1,0 +1,204 @@
+# division by zero is NULL: one bad reading does not stop a dashboard
+SELECT id, k / 0 AS x FROM t ORDER BY id	rows: [[1, null], [2, null], [3, null], [4, null], [5, null], [6, null], [7, null], [8, null]]
+SELECT id, k % 0 AS x FROM t ORDER BY id	rows: [[1, null], [2, null], [3, null], [4, null], [5, null], [6, null], [7, null], [8, null]]
+SELECT id, d / 0 AS x FROM t ORDER BY id	rows: [[1, null], [2, null], [3, null], [4, null], [5, null], [6, null], [7, null], [8, null]]
+# a text that is no number, no boolean and no time is NULL in a cast: one bad value does not stop a statement
+SELECT CAST('x' AS LONG) AS x FROM t WHERE id < 7 ORDER BY id	rows: [[null], [null], [null], [null], [null], [null]]
+SELECT ('x')::LONG AS x FROM t WHERE id < 7 ORDER BY id	rows: [[null], [null], [null], [null], [null], [null]]
+SELECT CAST('3.9' AS LONG) AS x FROM t WHERE id < 7 ORDER BY id	rows: [[null], [null], [null], [null], [null], [null]]
+SELECT ('3.9')::LONG AS x FROM t WHERE id < 7 ORDER BY id	rows: [[null], [null], [null], [null], [null], [null]]
+SELECT CAST('' AS LONG) AS x FROM t WHERE id < 7 ORDER BY id	rows: [[null], [null], [null], [null], [null], [null]]
+SELECT ('')::LONG AS x FROM t WHERE id < 7 ORDER BY id	rows: [[null], [null], [null], [null], [null], [null]]
+SELECT CAST('x' AS DOUBLE) AS x FROM t WHERE id < 7 ORDER BY id	rows: [[null], [null], [null], [null], [null], [null]]
+SELECT ('x')::DOUBLE AS x FROM t WHERE id < 7 ORDER BY id	rows: [[null], [null], [null], [null], [null], [null]]
+SELECT CAST('x' AS BOOLEAN) AS x FROM t WHERE id < 7 ORDER BY id	rows: [[null], [null], [null], [null], [null], [null]]
+SELECT ('x')::BOOLEAN AS x FROM t WHERE id < 7 ORDER BY id	rows: [[null], [null], [null], [null], [null], [null]]
+# a number past the range of LONG is NULL in a cast, as a text that is no number
+SELECT CAST(1e19 AS LONG) AS x FROM t WHERE id < 7 ORDER BY id	rows: [[null], [null], [null], [null], [null], [null]]
+SELECT (1e19)::LONG AS x FROM t WHERE id < 7 ORDER BY id	rows: [[null], [null], [null], [null], [null], [null]]
+SELECT CAST('9223372036854775808' AS LONG) AS x FROM t WHERE id < 7 ORDER BY id	rows: [[null], [null], [null], [null], [null], [null]]
+SELECT ('9223372036854775808')::LONG AS x FROM t WHERE id < 7 ORDER BY id	rows: [[null], [null], [null], [null], [null], [null]]
+# NaN is NULL, and so is an infinity: it is how a missing DOUBLE is stored
+SELECT CAST('NaN' AS DOUBLE) AS x FROM t WHERE id < 7 ORDER BY id	rows: [[null], [null], [null], [null], [null], [null]]
+SELECT ('NaN')::DOUBLE AS x FROM t WHERE id < 7 ORDER BY id	rows: [[null], [null], [null], [null], [null], [null]]
+SELECT CAST('inf' AS DOUBLE) AS x FROM t WHERE id < 7 ORDER BY id	rows: [[null], [null], [null], [null], [null], [null]]
+SELECT ('inf')::DOUBLE AS x FROM t WHERE id < 7 ORDER BY id	rows: [[null], [null], [null], [null], [null], [null]]
+# a sum of LONG is a LONG, so its division by a LONG is a whole one; PostgreSQL's sum is a NUMERIC
+SELECT sum(k) / count(*) AS x FROM t	rows: [[0]]
+SELECT u, sum(k) / count(*) AS x FROM t GROUP BY u ORDER BY u	rows: [[a, 1], [b, 1], [c, 1], [xyz, -4], [null, 1]]
+# a DOUBLE and a TIMESTAMP have a text form of cdb's own
+SELECT CAST(d AS VARCHAR) AS x FROM t WHERE id < 7 ORDER BY id	rows: [[1.5], [2.5], [null], [null], [0.0], [-3.5]]
+SELECT (d)::VARCHAR AS x FROM t WHERE id < 7 ORDER BY id	rows: [[1.5], [2.5], [null], [null], [0.0], [-3.5]]
+SELECT CAST(1e20 AS VARCHAR) AS x FROM t WHERE id < 7 ORDER BY id	rows: [[1.0E20], [1.0E20], [1.0E20], [1.0E20], [1.0E20], [1.0E20]]
+SELECT (1e20)::VARCHAR AS x FROM t WHERE id < 7 ORDER BY id	rows: [[1.0E20], [1.0E20], [1.0E20], [1.0E20], [1.0E20], [1.0E20]]
+SELECT CAST(100.0::DOUBLE AS VARCHAR) AS x FROM t WHERE id < 7 ORDER BY id	rows: [[100.0], [100.0], [100.0], [100.0], [100.0], [100.0]]
+SELECT (100.0::DOUBLE)::VARCHAR AS x FROM t WHERE id < 7 ORDER BY id	rows: [[100.0], [100.0], [100.0], [100.0], [100.0], [100.0]]
+SELECT CAST(ts AS VARCHAR) AS x FROM t WHERE id < 7 ORDER BY id	rows: [[2026-06-01T00:00:00.000000Z], [2026-06-01T01:00:00.000000Z], [2026-06-01T02:00:00.000000Z], [2026-06-02T00:00:00.000000Z], [2026-06-02T01:00:00.000000Z], [null]]
+SELECT (ts)::VARCHAR AS x FROM t WHERE id < 7 ORDER BY id	rows: [[2026-06-01T00:00:00.000000Z], [2026-06-01T01:00:00.000000Z], [2026-06-01T02:00:00.000000Z], [2026-06-02T00:00:00.000000Z], [2026-06-02T01:00:00.000000Z], [null]]
+# a BOOLEAN is 1 or 0 as a LONG
+SELECT CAST(true AS LONG) AS x FROM t WHERE id < 7 ORDER BY id	rows: [[1], [1], [1], [1], [1], [1]]
+SELECT (true)::LONG AS x FROM t WHERE id < 7 ORDER BY id	rows: [[1], [1], [1], [1], [1], [1]]
+# a difference of two times is a LONG, and a LONG can be added to a time
+SELECT id, ts - ts AS x FROM t ORDER BY id	kinds: [whole, whole]
+SELECT id, ts + 1 AS x FROM t ORDER BY id	rows: [[1, 2026-06-01T00:00:00.000001Z], [2, 2026-06-01T01:00:00.000001Z], [3, 2026-06-01T02:00:00.000001Z], [4, 2026-06-02T00:00:00.000001Z], [5, 2026-06-02T01:00:00.000001Z], [6, null], [7, 2026-06-03T00:00:00.000001Z], [8, 2026-06-03T00:00:00.000001Z]]
+# in a window with an order, rows that tie are taken one at a time; PostgreSQL takes them together
+SELECT id, sum(k) OVER (ORDER BY u) AS w FROM t ORDER BY id	rows: [[1, 1.0], [2, 3.0], [3, 3.0], [4, 2.0], [5, 5.0], [6, 5.0], [7, 2.0], [8, 6.0]]
+SELECT id, last_value(id) OVER (ORDER BY u) AS w FROM t ORDER BY id	rows: [[1, 1], [2, 2], [3, 3], [4, 4], [5, 5], [6, 6], [7, 7], [8, 8]]
+# not in cdb yet: a day as a type of its own
+SELECT id, ts::date AS x FROM t ORDER BY id	rows: [[1, 2026-06-01T00:00:00Z], [2, 2026-06-01T01:00:00Z], [3, 2026-06-01T02:00:00Z], [4, 2026-06-02T00:00:00Z], [5, 2026-06-02T01:00:00Z], [6, null], [7, 2026-06-03T00:00:00Z], [8, 2026-06-03T00:00:00Z]]
+# not in cdb yet: the function
+SELECT id, sqrt(4) AS x FROM t ORDER BY id	refused
+SELECT id, power(2, 10) AS x FROM t ORDER BY id	refused
+SELECT id, ln(1) AS x FROM t ORDER BY id	refused
+SELECT id, exp(0) AS x FROM t ORDER BY id	refused
+SELECT id, sign(d) AS x FROM t ORDER BY id	refused
+SELECT id, trunc(d) AS x FROM t ORDER BY id	refused
+SELECT id, nullif(k, 2) AS x FROM t ORDER BY id	refused
+SELECT id, nullif(s, 'a') AS x FROM t ORDER BY id	refused
+SELECT id, mod(7, 3) AS x FROM t ORDER BY id	refused
+SELECT id, trim('  a ') AS x FROM t ORDER BY id	refused
+SELECT id, ltrim('  a ') AS x FROM t ORDER BY id	refused
+SELECT id, rtrim('  a ') AS x FROM t ORDER BY id	refused
+SELECT id, left('abc', 2) AS x FROM t ORDER BY id	refused
+SELECT id, right('abc', 2) AS x FROM t ORDER BY id	refused
+SELECT id, substr('abcdef', 2) AS x FROM t ORDER BY id	refused
+SELECT id, strpos('abc', 'c') AS x FROM t ORDER BY id	refused
+SELECT id, position('c' in 'abc') AS x FROM t ORDER BY id	refused
+SELECT id, starts_with(s, 'a') AS x FROM t ORDER BY id	refused
+SELECT id, reverse('abc') AS x FROM t ORDER BY id	refused
+SELECT id, lpad('a', 3, 'x') AS x FROM t ORDER BY id	refused
+SELECT id, repeat('ab', 2) AS x FROM t ORDER BY id	refused
+SELECT id, char_length('é') AS x FROM t ORDER BY id	refused
+SELECT id, initcap('ab cd') AS x FROM t ORDER BY id	refused
+SELECT id, substring('abc' from 2 for 1) AS x FROM t ORDER BY id	refused
+SELECT id, concat_ws('-', s, u) AS x FROM t ORDER BY id	refused
+SELECT id, md5('a') AS x FROM t ORDER BY id	refused
+SELECT id, ascii('a') AS x FROM t ORDER BY id	refused
+SELECT id, chr(65) AS x FROM t ORDER BY id	refused
+SELECT id, regexp_replace('abc', 'b', 'x') AS x FROM t ORDER BY id	refused
+SELECT id, extract(year FROM ts) AS x FROM t ORDER BY id	refused
+SELECT id, extract(hour FROM ts) AS x FROM t ORDER BY id	refused
+SELECT id, extract(epoch FROM ts) AS x FROM t ORDER BY id	refused
+SELECT id, to_char(ts, 'YYYY-MM-DD') AS x FROM t ORDER BY id	refused
+SELECT id, date_part('hour', ts) AS x FROM t ORDER BY id	refused
+# not in cdb yet: the aggregate, or its DISTINCT, FILTER or ORDER BY
+SELECT sum(DISTINCT k) AS x FROM t	refused
+SELECT sum(DISTINCT k) AS x FROM t WHERE false	refused
+SELECT u, sum(DISTINCT k) AS x FROM t GROUP BY u ORDER BY u	refused
+SELECT bool_and(b) AS x FROM t	refused
+SELECT bool_and(b) AS x FROM t WHERE false	refused
+SELECT u, bool_and(b) AS x FROM t GROUP BY u ORDER BY u	refused
+SELECT bool_or(b) AS x FROM t	refused
+SELECT bool_or(b) AS x FROM t WHERE false	refused
+SELECT u, bool_or(b) AS x FROM t GROUP BY u ORDER BY u	refused
+SELECT string_agg(s, ',' ORDER BY id) AS x FROM t	refused
+SELECT string_agg(s, ',' ORDER BY id) AS x FROM t WHERE false	refused
+SELECT u, string_agg(s, ',' ORDER BY id) AS x FROM t GROUP BY u ORDER BY u	refused
+SELECT sum(k) FILTER (WHERE j > 1) AS x FROM t	refused
+SELECT sum(k) FILTER (WHERE j > 1) AS x FROM t WHERE false	refused
+SELECT u, sum(k) FILTER (WHERE j > 1) AS x FROM t GROUP BY u ORDER BY u	refused
+SELECT count(*) FILTER (WHERE k > 1) AS x FROM t	refused
+SELECT count(*) FILTER (WHERE k > 1) AS x FROM t WHERE false	refused
+SELECT u, count(*) FILTER (WHERE k > 1) AS x FROM t GROUP BY u ORDER BY u	refused
+SELECT corr(k, j) AS x FROM t	refused
+SELECT corr(k, j) AS x FROM t WHERE false	refused
+SELECT u, corr(k, j) AS x FROM t GROUP BY u ORDER BY u	refused
+# not in cdb yet: the window function, a frame of its own, or the WINDOW clause
+SELECT id, rank() OVER (ORDER BY k, id) AS w FROM t ORDER BY id	refused
+SELECT id, rank() OVER (ORDER BY k DESC, id) AS w FROM t ORDER BY id	refused
+SELECT id, dense_rank() OVER (ORDER BY k, id) AS w FROM t ORDER BY id	refused
+SELECT id, dense_rank() OVER (ORDER BY k DESC, id) AS w FROM t ORDER BY id	refused
+SELECT id, rank() OVER (ORDER BY d, id) AS w FROM t ORDER BY id	refused
+SELECT id, rank() OVER (ORDER BY d DESC, id) AS w FROM t ORDER BY id	refused
+SELECT id, dense_rank() OVER (ORDER BY d, id) AS w FROM t ORDER BY id	refused
+SELECT id, dense_rank() OVER (ORDER BY d DESC, id) AS w FROM t ORDER BY id	refused
+SELECT id, rank() OVER (ORDER BY s, id) AS w FROM t ORDER BY id	refused
+SELECT id, rank() OVER (ORDER BY s DESC, id) AS w FROM t ORDER BY id	refused
+SELECT id, dense_rank() OVER (ORDER BY s, id) AS w FROM t ORDER BY id	refused
+SELECT id, dense_rank() OVER (ORDER BY s DESC, id) AS w FROM t ORDER BY id	refused
+SELECT id, rank() OVER (ORDER BY b, id) AS w FROM t ORDER BY id	refused
+SELECT id, rank() OVER (ORDER BY b DESC, id) AS w FROM t ORDER BY id	refused
+SELECT id, dense_rank() OVER (ORDER BY b, id) AS w FROM t ORDER BY id	refused
+SELECT id, dense_rank() OVER (ORDER BY b DESC, id) AS w FROM t ORDER BY id	refused
+SELECT id, rank() OVER (ORDER BY ts, id) AS w FROM t ORDER BY id	refused
+SELECT id, rank() OVER (ORDER BY ts DESC, id) AS w FROM t ORDER BY id	refused
+SELECT id, dense_rank() OVER (ORDER BY ts, id) AS w FROM t ORDER BY id	refused
+SELECT id, dense_rank() OVER (ORDER BY ts DESC, id) AS w FROM t ORDER BY id	refused
+SELECT id, avg(d) OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) AS w FROM t ORDER BY id	refused
+SELECT id, ntile(3) OVER (ORDER BY id) AS w FROM t ORDER BY id	refused
+SELECT id, percent_rank() OVER (ORDER BY id) AS w FROM t ORDER BY id	refused
+SELECT id, sum(k) OVER w AS x FROM t WINDOW w AS (ORDER BY id) ORDER BY id	refused
+# not in cdb yet: the subquery in this place
+SELECT id, k IN (SELECT j FROM t) AS x FROM t ORDER BY id	refused
+SELECT id, k NOT IN (SELECT j FROM t) AS x FROM t ORDER BY id	refused
+SELECT id, k NOT IN (SELECT j FROM t WHERE j IS NOT NULL) AS x FROM t ORDER BY id	refused
+SELECT id, s IN (SELECT u FROM t) AS x FROM t ORDER BY id	refused
+SELECT id, s NOT IN (SELECT u FROM t) AS x FROM t ORDER BY id	refused
+SELECT id, s NOT IN (SELECT u FROM t WHERE u IS NOT NULL) AS x FROM t ORDER BY id	refused
+SELECT id, d NOT IN (SELECT e FROM t) AS x FROM t ORDER BY id	refused
+SELECT id, k NOT IN (SELECT j FROM t WHERE false) AS x FROM t ORDER BY id	refused
+SELECT id, k IN (SELECT j FROM t WHERE false) AS x FROM t ORDER BY id	refused
+SELECT id FROM t WHERE EXISTS (SELECT 1 FROM t) ORDER BY id	refused
+SELECT id FROM t WHERE NOT (EXISTS (SELECT 1 FROM t)) ORDER BY id	refused
+SELECT id, EXISTS (SELECT 1 FROM t) AS x FROM t ORDER BY id	refused
+SELECT id FROM t WHERE k = ANY (SELECT j FROM t) ORDER BY id	refused
+SELECT id FROM t WHERE NOT (k = ANY (SELECT j FROM t)) ORDER BY id	refused
+SELECT id, k = ANY (SELECT j FROM t) AS x FROM t ORDER BY id	refused
+SELECT id FROM t WHERE k = (SELECT max(j) FROM t) ORDER BY id	refused
+SELECT id FROM t WHERE NOT (k = (SELECT max(j) FROM t)) ORDER BY id	refused
+SELECT id, k = (SELECT max(j) FROM t) AS x FROM t ORDER BY id	refused
+SELECT id FROM t WHERE k <> (SELECT max(j) FROM t WHERE false) ORDER BY id	refused
+SELECT id FROM t WHERE NOT (k <> (SELECT max(j) FROM t WHERE false)) ORDER BY id	refused
+SELECT id, k <> (SELECT max(j) FROM t WHERE false) AS x FROM t ORDER BY id	refused
+SELECT (SELECT max(k) FROM t) AS x	refused
+SELECT (SELECT k FROM t WHERE false) AS x	refused
+# not in cdb yet: the name of the type, or a literal with its type
+SELECT CAST('12' AS varchar(10)) AS x	refused
+SELECT '12'::varchar(10) AS x	refused
+SELECT CAST('12' AS char(3)) AS x	refused
+SELECT '12'::char(3) AS x	refused
+SELECT CAST('12' AS numeric) AS x	refused
+SELECT '12'::numeric AS x	refused
+SELECT CAST('12' AS decimal) AS x	refused
+SELECT '12'::decimal AS x	refused
+SELECT TIMESTAMP '2026-06-01' AS x	refused
+SELECT DATE '2026-06-01' AS x	refused
+# not in cdb yet: FETCH, or a LIMIT that is no number
+SELECT id FROM t ORDER BY id FETCH FIRST 2 ROWS ONLY	refused
+SELECT id FROM t ORDER BY id LIMIT 1 + 1	refused
+# not in cdb yet: RIGHT JOIN, FULL JOIN, USING over a subquery, and a comma between tables
+SELECT a.id, b.id AS o FROM t a RIGHT JOIN t b ON a.k = b.j ORDER BY b.id, coalesce(a.id, 0)	refused
+SELECT a.id, b.id AS o FROM t a FULL JOIN t b ON a.k = b.j ORDER BY coalesce(a.id, 0), coalesce(b.id, 0)	refused
+SELECT a.id, b.id AS o FROM t a, t b WHERE a.k = b.j ORDER BY a.id, b.id	refused
+SELECT id FROM t a JOIN (SELECT j AS k FROM t) b USING (k) ORDER BY id	refused
+# not in cdb yet: the operator, or the way the number or the text is written
+SELECT id FROM t WHERE s LIKE 'a!%' ESCAPE '!' ORDER BY id	refused
+SELECT id FROM t WHERE NOT (s LIKE 'a!%' ESCAPE '!') ORDER BY id	refused
+SELECT id, s LIKE 'a!%' ESCAPE '!' AS x FROM t ORDER BY id	refused
+SELECT id, k & 1 AS x FROM t ORDER BY id	refused
+SELECT id, k | 1 AS x FROM t ORDER BY id	refused
+SELECT id, 1 << 3 AS x FROM t ORDER BY id	refused
+SELECT id, 2 ^ 3 AS x FROM t ORDER BY id	refused
+SELECT id, 0x10 AS x FROM t ORDER BY id	refused
+SELECT id, E'a\\nb' AS x FROM t ORDER BY id	refused
+SELECT id, s COLLATE "C" < 'b' AS x FROM t ORDER BY id	refused
+SELECT id, s ~ 'a' AS x FROM t ORDER BY id	refused
+SELECT id, ts + interval '1 hour' AS x FROM t ORDER BY id	refused
+# not in cdb yet: the form of the statement
+SELECT id FROM t WHERE (k, j) = (1, 1) ORDER BY id	refused
+SELECT id FROM t WHERE NOT ((k, j) = (1, 1)) ORDER BY id	refused
+SELECT id, (k, j) = (1, 1) AS x FROM t ORDER BY id	refused
+SELECT id FROM t WHERE (k, j) IN ((1, 1), (2, 2)) ORDER BY id	refused
+SELECT id FROM t WHERE NOT ((k, j) IN ((1, 1), (2, 2))) ORDER BY id	refused
+SELECT id, (k, j) IN ((1, 1), (2, 2)) AS x FROM t ORDER BY id	refused
+SELECT id, greatest(k, j) AS x FROM t ORDER BY id	refused
+SELECT id, least(k, j) AS x FROM t ORDER BY id	refused
+SELECT k FROM t INTERSECT ALL SELECT j FROM t ORDER BY k	refused
+SELECT k FROM t EXCEPT ALL SELECT j FROM t ORDER BY k	refused
+VALUES (1, 'a'), (2, 'b')	refused
+SELECT * FROM (VALUES (1), (2)) v(x) ORDER BY x	refused
+SELECT DISTINCT ON (u) u, id FROM t ORDER BY u, id	refused
+TABLE cities	refused
+WITH q(z) AS (SELECT k FROM t) SELECT max(z) AS n FROM q	refused
+SELECT generate_series(1, 3) AS x	refused
+SELECT * FROM generate_series(1, 3) AS g(x)	refused

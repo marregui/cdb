@@ -13,6 +13,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 
 import dev.marregui.cdb.Cdb;
 import dev.marregui.cdb.CdbException;
+import dev.marregui.cdb.CdbResult;
 import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.internal.plan.Bound;
 import dev.marregui.cdb.internal.plan.Plan;
@@ -24,7 +25,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /// The default of `lag` and `lead`, the value of a row that has none that far away: a constant of any type a column
-/// has, taken in the column's type, and a refusal when it is none.
+/// has, taken in the type it has in common with the column, and a refusal when there is none.
 class WindowDefaultTest {
 
     @TempDir
@@ -49,19 +50,36 @@ class WindowDefaultTest {
         cdb.close();
     }
 
-    /// The default in the column's type: a number truncated into a LONG, NULL where a LONG cannot hold it, and a NULL
-    /// as it is.
+    /// The default in the type it has in common with the column: a fraction makes a LONG a DOUBLE, a whole number
+    /// beside a DOUBLE is one, a text is the column's, and a NULL is as it is.
     @ParameterizedTest
     @CsvSource(delimiter = ';', quoteCharacter = '"', value = {
-        "x; 1.5; 1", "x; 1e300; \"\"", "x; -3; -3", "x; NULL; \"\"", "d; 2; 2.0",
+        "x; 1.5; 1.5", "x; 1e300; 1.0E300", "x; -3; -3", "x; NULL; \"\"", "d; 2; 2.0",
         "d; 2.25; 2.25", "b; false; false", "s; 'none'; none", "k; 'none'; none"})
-    void aDefaultIsTakenInTheColumnsType(final String column, final String fallback, final String expected) {
+    void aDefaultIsTakenInTheCommonType(final String column, final String fallback, final String expected) {
         for (final String function : List.of("lag", "lead")) {
             assertThat(rows(cdb.run("SELECT " + function + '(' + column + ", 1, " + fallback
                     + ") OVER (ORDER BY ts) AS o FROM t"))).containsExactly(expected);
             assertThat(rows(cdb.run("SELECT " + function + '(' + column + ", 1, " + fallback
                     + ") OVER (PARTITION BY k ORDER BY ts) AS o FROM t"))).containsExactly(expected);
         }
+    }
+
+    /// The rows that have a value show it in the type it has in common with the default too: a LONG beside 1.5 is a
+    /// DOUBLE, and a TIMESTAMP beside a TIMESTAMP_NS has its nanoseconds.
+    @Test
+    void aValueIsTakenInTheCommonType() {
+        for (final String order : List.of("lag; x", "lead; x DESC")) {
+            final String[] parts = order.split("; ");
+            final CdbResult result = cdb.run("SELECT " + parts[0] + "(x, 1, 1.5) OVER (ORDER BY " + parts[1]
+                    + ") v FROM long_sequence(3) ORDER BY x");
+            assertThat(result.type(0)).isEqualTo(CdbType.DOUBLE);
+            assertThat(rows(result)).containsExactly("1.5", "1.0", "2.0");
+        }
+        final CdbResult nanos = cdb.run("SELECT lag(ts, 1, '2026-11-15T10:00:00.000000001Z'::TIMESTAMP_NS)"
+                + " OVER (ORDER BY ts) v FROM (SELECT ts FROM t UNION ALL SELECT ts + 1 FROM t)");
+        assertThat(nanos.type(0)).isEqualTo(CdbType.TIMESTAMP_NS);
+        assertThat(rows(nanos)).containsExactly("2026-11-15T10:00:00.000000001Z", "2026-11-15T10:00:00Z");
     }
 
     /// An offset no window reaches, up to the largest there is, answers the default.

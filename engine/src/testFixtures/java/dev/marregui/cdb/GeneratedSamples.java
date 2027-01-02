@@ -84,7 +84,8 @@ public final class GeneratedSamples {
     }
 
     /// Each generated column of `table` holds, row by row, what a query's cast of its lookup gives on the document,
-    /// here in the column `document`; a text that is not JSON, which that cast refuses, is NULL.
+    /// here in the column `document`; a text that is not JSON, which that cast refuses, is NULL, and so is, in a LONG
+    /// column, one with a blank or a plus sign, which that cast reads and the releases before it did not.
     public static void assertFilled(final Cdb cdb, final String table, final String document, final String context) {
         for (final Column column : COLUMNS) {
             final String lookup = column.lookup().replace("doc", document);
@@ -93,7 +94,9 @@ public final class GeneratedSamples {
                     && (lookup.contains("->>") || lookup.contains("json_extract("));
             final CdbResult stored = cdb.run("SELECT " + column.name() + " FROM " + table);
             final String expected = textToJson
-                    ? "CASE WHEN json_type(" + lookup + ") IS NOT NULL THEN " + lookup + " END" : cast;
+                    ? "CASE WHEN json_type(" + lookup + ") IS NOT NULL THEN " + lookup + " END"
+                    : column.type() == CdbType.LONG ? "CASE WHEN " + lookup + " NOT LIKE '% %' AND " + lookup
+                            + " NOT LIKE '+%' THEN " + cast + " END" : cast;
             final CdbResult queried = cdb.run("SELECT " + expected + " FROM " + table);
             assertThat(stored.type(0)).isEqualTo(column.type());
             assertThat(values(stored)).as("%s %s = %s [%s]", table, column.name(), cast, context)
@@ -131,7 +134,7 @@ public final class GeneratedSamples {
             case 6 -> List.of("\"true\"", "\"TRUE\"", "\"t\"", "\"1\"", "\"no\"").get(random.nextInt(5));
             case 7 -> '"' + Integer.toString(random.nextInt(1_000)) + '"';
             case 8 -> List.of("\" 42 \"", "\"4.5\"", "\"1e3\"", "\"0x1p3\"", "\"NaN\"", "\"Infinity\"", "\"-\"",
-                    "\"12abc\"", "\"5d\"").get(random.nextInt(9));
+                    "\"12abc\"", "\"5d\"", "\"+42\"").get(random.nextInt(10));
             case 9 -> "\"2026-1" + random.nextInt(3) + "-0" + (1 + random.nextInt(9)) + "T10:20:30."
                     + (100_000 + random.nextInt(900_000)) + "Z\"";
             case 10 -> List.of("\"2026-11-15\"", "\"2026-11-15 10:20:30\"", "\"2026-11-15T10:20:30.123456789Z\"",

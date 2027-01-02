@@ -18,11 +18,13 @@ import dev.marregui.cdb.internal.vector.QueryMemory;
  * With non-negative bounds the input is pulled only until row {@code hi} and closed as soon as the page holding it is
  * pulled; otherwise it is read to its end. A negative {@code lo} keeps the pages of the last rows it names. A
  * negative {@code hi} after a {@code lo} from the start keeps a page only until that many rows have followed it, so
- * the rows come out while the input is read.
+ * the rows come out while the input is read. With non-negative bounds the rows before one with a value out of its
+ * type's range come first, and the error when the next is asked for; bounds from the end ask for every row.
  */
 final class LimitCursor implements Cursor {
 
     private final Cursor child;
+    private final RangedInput input;
     private final RowsPacker packer;
     private final boolean fromEnd;
     /** The rows to keep from the end while reading, for a negative {@code lo}; 0 otherwise. */
@@ -46,6 +48,7 @@ final class LimitCursor implements Cursor {
 
     LimitCursor(final Cursor child, final long lo, final long hi) {
         this.child = child;
+        input = new RangedInput(child);
         packer = new RowsPacker(child.fields());
         if (lo < 0 && hi > 0) {
             child.close();
@@ -117,7 +120,7 @@ final class LimitCursor implements Cursor {
             }
             final Page in = source();
             if (in == null) {
-                return packer.flush();
+                return input.end(packer.flush());
             }
             final long start = base;
             base += in.size;
@@ -168,7 +171,7 @@ final class LimitCursor implements Cursor {
             finishInput();
             return null;
         }
-        final Page in = child.next();
+        final Page in = input.next();
         if (in == null) {
             finishInput();
         }

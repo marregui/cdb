@@ -288,7 +288,7 @@ final class Pushdown {
     /**
      * True when {@code b} holds a {@code dateadd} by the constant unit of years or months: a term moved below a join
      * meets a scan whose range {@link Pruning} folds it into, and {@link Times#dateadd} refuses an instant out of the
-     * calendar's range for those, where the run time wraps.
+     * calendar's range then, where the run time refuses it only for a row that asks for it.
      */
     private static boolean calendarStep(final Bound b) {
         if (!(b instanceof Bound.Call(final String function, final List<Bound> args, final CdbType _))) {

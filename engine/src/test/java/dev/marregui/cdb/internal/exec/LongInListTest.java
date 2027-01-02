@@ -57,15 +57,15 @@ class LongInListTest {
         }
     }
 
-    /// A NULL row is in a list only when the list holds a NULL; `not_in` is its complement on every row.
+    /// A NULL row is NULL, in a list and not in it, and so is a value a list with a NULL does not hold.
     @Test
-    void nullRowsFollowTheNullConstant() {
+    void nullIsInNoListAndInNone() {
         final Long[] withNull = {7L, null};
         final Page page = new Page(new Vector[] {longs(CdbType.LONG, new Long[] {7L, null, 8L})}, 3);
-        assertThat(rows(compile("in", CdbType.LONG, withNull), page)).containsExactly(true, true, false);
-        assertThat(rows(compile("not_in", CdbType.LONG, withNull), page)).containsExactly(false, false, true);
-        assertThat(rows(compile("in", CdbType.LONG, new Long[] {7L}), page)).containsExactly(true, false, false);
-        assertThat(rows(compile("not_in", CdbType.LONG, new Long[] {7L}), page)).containsExactly(false, true, true);
+        assertThat(rows(compile("in", CdbType.LONG, withNull), page)).containsExactly(true, null, null);
+        assertThat(rows(compile("not_in", CdbType.LONG, withNull), page)).containsExactly(false, null, null);
+        assertThat(rows(compile("in", CdbType.LONG, new Long[] {7L}), page)).containsExactly(true, null, false);
+        assertThat(rows(compile("not_in", CdbType.LONG, new Long[] {7L}), page)).containsExactly(false, null, true);
     }
 
     private static VectorFn compile(final String function, final CdbType type, final Long[] list) {
@@ -109,7 +109,7 @@ class LongInListTest {
         final Vector out = fn.eval(page);
         final List<Boolean> rows = new ArrayList<>();
         for (int i = 0; i < page.size; i++) {
-            rows.add(out.getBoolean(i));
+            rows.add(out.isNull(i) ? null : out.getBoolean(i));
         }
         return rows;
     }

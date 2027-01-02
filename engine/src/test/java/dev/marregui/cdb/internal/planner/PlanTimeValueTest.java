@@ -163,7 +163,7 @@ class PlanTimeValueTest {
     }
 
     /// A BETWEEN gives a term for each end only when both are known; a LONG column meets a nanosecond end in
-    /// nanoseconds, as the filter does.
+    /// nanoseconds, as the filter does, and its ends swap for SYMMETRIC only.
     @Test
     void aBetweenNeedsBothEnds() {
         final Bound none = new Bound.Constant(null, CdbType.LONG);
@@ -174,8 +174,11 @@ class PlanTimeValueTest {
             assertThat(terms(test("between", column(column), number(3), none))).isEmpty();
             assertThat(terms(test("between", column(column), number(3), number(1)))).hasSize(2);
         }
+        assertThat(terms(test("between", column(LONG), micros, nanos))).containsExactly(
+                new Plan.ScanTerm(LONG, Compare.GE, 2_000L, Double.NaN, null),
+                new Plan.ScanTerm(LONG, Compare.LE, 9L, Double.NaN, null));
         for (final Bound between : List.of(test("between", column(LONG), nanos, micros),
-                test("between", column(LONG), micros, nanos))) {
+                test("between_symmetric", column(LONG), micros, nanos))) {
             assertThat(terms(between)).containsExactly(
                     new Plan.ScanTerm(LONG, Compare.GE, 9L, Double.NaN, null),
                     new Plan.ScanTerm(LONG, Compare.LE, 2_000L, Double.NaN, null));

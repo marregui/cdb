@@ -54,9 +54,10 @@ a schema needs 3, `TIMESTAMP_NS` 4, `UUID` 5, arrays 6, generated columns 7, `BI
 table of a materialised view 10, and a BOOLEAN column that can be NULL 11. The line of such a column ends in
 `:nullable`. One without it was made by an earlier release and keeps `false` for a missing value. So an older cdb can
 still open a table that uses nothing new, and refuses one it would misread. Only a view's `_meta` has the lines `view=`
-(the query), `refresh=` and one `viewInput=` for each table it reads. A view whose query has a BOOLEAN that can be
-NULL, or compares whole rows of a `SELECT *`, has `nullBooleans=true` and format 11 too. Without that line cdb plans the query with `false` for NULL, as the
-release did that stored the view's rows.
+(the query), `refresh=` and one `viewInput=` for each table it reads. A view that answers otherwise under the rules of
+1.16 has `nullBooleans=true` and format 11 too. Without that line cdb plans the query by those rules, as the release did
+that stored the view's rows: `false` for a BOOLEAN that is NULL, NULL equal to NULL, a LONG that wraps. The
+[upgrade guide](../upgrading.md) lists them.
 
 **`_txn`** says what the last checkpoint *reached*: the number of the last commit in the column files, and one line per
 partition with its folder, its rows and how many of its columns have files. The lines that begin with `@` came later:

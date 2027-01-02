@@ -39,25 +39,25 @@ class InSubqueryTest {
     @TempDir
     private Path root;
 
-    /// IN keeps the rows whose value the subquery answers, NOT IN the others, a NULL operand among them, as the
+    /// IN keeps the rows whose value the subquery answers, NOT IN the others, neither a NULL operand, as the
     /// written-out list does.
     @Test
     void inAndNotInAnswerAsTheWrittenOutList() {
         try (final Cdb cdb = tables()) {
             assertSameRows(cdb, "l IN (SELECT bl FROM b)", "l IN (2, 4, 2)", "2", "4");
-            assertSameRows(cdb, "l NOT IN (SELECT bl FROM b)", "l NOT IN (2, 4, 2)", "1", "3", "");
+            assertSameRows(cdb, "l NOT IN (SELECT bl FROM b)", "l NOT IN (2, 4, 2)", "1", "3");
         }
     }
 
-    /// A NULL the subquery answers is in the set, so a NULL operand is found by IN and dropped by NOT IN, as with a
-    /// NULL in the list.
+    /// A NULL the subquery answers equals no operand and is different from none, so IN finds the other values and
+    /// NOT IN no row at all, as with a NULL in the list.
     @Test
-    void aNullInTheSetFindsTheNullOperand() {
+    void aNullInTheSetLeavesNoRowToNotIn() {
         try (final Cdb cdb = tables()) {
             cdb.run("CREATE TABLE n (ts TIMESTAMP, nl LONG) TIMESTAMP(ts) PARTITION BY DAY");
             cdb.run("INSERT INTO n VALUES ('2026-11-16T10:00:00.000000Z', 1), ('2026-11-16T11:00:00.000000Z', NULL)");
-            assertSameRows(cdb, "l IN (SELECT nl FROM n)", "l IN (1, NULL)", "1", "");
-            assertSameRows(cdb, "l NOT IN (SELECT nl FROM n)", "l NOT IN (1, NULL)", "2", "3", "4");
+            assertSameRows(cdb, "l IN (SELECT nl FROM n)", "l IN (1, NULL)", "1");
+            assertSameRows(cdb, "l NOT IN (SELECT nl FROM n)", "l NOT IN (1, NULL)");
         }
     }
 
@@ -95,8 +95,8 @@ class InSubqueryTest {
             assertThat(rows(cdb, "d = 9.0")).containsExactlyInAnyOrder("2", "4");
             assertThat(cdb.run("DELETE FROM a WHERE l IN (SELECT l FROM a WHERE l > 2)").updateCount()).isEqualTo(2);
             assertThat(rows(cdb, "true")).containsExactlyInAnyOrder("1", "2", "");
-            assertThat(cdb.run("DELETE FROM a WHERE l NOT IN (SELECT bl FROM b)").updateCount()).isEqualTo(2);
-            assertThat(rows(cdb, "true")).containsExactly("2");
+            assertThat(cdb.run("DELETE FROM a WHERE l NOT IN (SELECT bl FROM b)").updateCount()).isEqualTo(1);
+            assertThat(rows(cdb, "true")).containsExactlyInAnyOrder("2", "");
         }
     }
 
@@ -166,9 +166,9 @@ class InSubqueryTest {
     void anOperandHoldingASubqueryRunsItToo() {
         try (final Cdb cdb = tables()) {
             assertSameRows(cdb, "(l IN (SELECT bl FROM b)) IN (SELECT bl = 2 FROM b)", "(l IN (2, 4)) IN (true, false)",
-                    "1", "2", "3", "", "4");
+                    "1", "2", "3", "4");
             assertSameRows(cdb, "(l IN (SELECT bl FROM b)) IN (SELECT bl > 10 FROM b)", "(l IN (2, 4)) IN (false)",
-                    "1", "3", "");
+                    "1", "3");
         }
     }
 

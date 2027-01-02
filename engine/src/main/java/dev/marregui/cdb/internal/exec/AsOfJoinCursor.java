@@ -16,7 +16,8 @@ import dev.marregui.cdb.internal.vector.Vector;
 
 /**
  * Merges ascending timestamp inputs, retaining the last eligible right row per key. Equal timestamps take the last
- * right row in input order. NULL timestamps never match. Output has exactly one row per left row.
+ * right row in input order. NULL timestamps never match. Output has exactly one row per left row. Where a left
+ * row has a value out of its type's range, the rows before it come first, and the error when the next is asked for.
  */
 final class AsOfJoinCursor implements Cursor {
 
@@ -28,6 +29,7 @@ final class AsOfJoinCursor implements Cursor {
     private final List<Plan.AsOfKey> keys;
     private final Cursor left;
     private final int[] leftColumns;
+    private final RangedInput lefts;
     private final RowsPacker packer;
     private final Plan.AsOfJoin plan;
     private final Cursor right;
@@ -55,6 +57,7 @@ final class AsOfJoinCursor implements Cursor {
             final QueryContext context
     ) {
         this.left = left;
+        lefts = new RangedInput(left);
         this.right = right;
         this.plan = plan;
         this.context = context;
@@ -86,16 +89,16 @@ final class AsOfJoinCursor implements Cursor {
     @Override
     public Page next() {
         if (closed) {
-            return null;
+            return lefts.end(null);
         }
         context.check();
         while (!packer.isFull()) {
             if (leftPage == null || leftRow == leftPage.size) {
-                leftPage = left.next();
+                leftPage = lefts.next();
                 leftRow = 0;
                 if (leftPage == null) {
                     close();
-                    return packer.flush();
+                    return lefts.end(packer.flush());
                 }
                 context.check();
             }

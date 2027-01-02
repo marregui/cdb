@@ -219,7 +219,7 @@ class ReadParquetTest {
     @ParameterizedTest
     @CsvSource({
             "b IS NULL,13333", "b IS NOT NULL,6667", "b,3334", "NOT b,3333", "b = true,3334", "b = false,3333",
-            "b != true,16666", "b != false,16667",
+            "b != true,3333", "b != false,3334", "b IS DISTINCT FROM true,16666", "b IS DISTINCT FROM false,16667",
     })
     void anAbsentBooleanIsNullToEveryCondition(final String condition, final long count) throws IOException {
         final Path file = files.resolve("b.parquet");

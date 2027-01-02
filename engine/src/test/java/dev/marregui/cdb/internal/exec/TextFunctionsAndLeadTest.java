@@ -36,7 +36,7 @@ class TextFunctionsAndLeadTest {
             assertThat(rows(result)).containsExactly(
                     "MIXED|mixed|5|3|1.5",
                     "ABC|abc|3|4|2.0",
-                    "||-1||"
+                    "||||"
             );
         }
     }

@@ -9,10 +9,10 @@ import dev.marregui.cdb.internal.vector.Page;
 import dev.marregui.cdb.internal.vector.Vector;
 
 /**
- * The text functions, with QuestDB's results: {@code concat} and {@code ||} read NULL as empty; {@code substring} is
+ * The text functions: {@code concat} skips a NULL, where {@code ||} gives NULL, as in PostgreSQL; {@code substring} is
  * 1-based over {@code [start, start + length)} clipped to the text, a negative length an error; {@code replace} with an
  * empty target returns the text; {@code split_part} counts from 1, or from the end below 0; {@code length} of NULL is
- * -1, and of a BINARY value the count of its bytes; {@code upper} and {@code lower} map each character on its own, so
+ * NULL, and of a BINARY value the count of its bytes; {@code upper} and {@code lower} map each character on its own, so
  * {@code ß} stays {@code ß}.
  */
 final class TextFns {
@@ -20,7 +20,13 @@ final class TextFns {
     private TextFns() {
     }
 
-    static VectorFn concat(final List<Bound> args, final CdbType type, final long nowMicros) {
+    /** The values of {@code args} as text, joined: NULL for a NULL one when {@code strict}, else without it. */
+    static VectorFn concat(
+            final List<Bound> args,
+            final boolean strict,
+            final CdbType type,
+            final long nowMicros
+    ) {
         final VectorFn[] parts = new VectorFn[args.size()];
         for (int j = 0; j < parts.length; j++) {
             parts[j] = Functions.compile(args.get(j), nowMicros);
@@ -34,6 +40,10 @@ final class TextFns {
             }
             out.clear();
             for (int i = 0, n = page.size; i < n; i++) {
+                if (strict && anyNull(evaluated, i)) {
+                    out.setNull(i);
+                    continue;
+                }
                 sink.setLength(0);
                 for (final Vector part : evaluated) {
                     Cast.appendText(sink, part, i);
@@ -42,6 +52,16 @@ final class TextFns {
             }
             return out;
         }, CdbType.VARCHAR, type);
+    }
+
+    /** True when one of {@code values} is NULL at {@code i}. */
+    static boolean anyNull(final Vector[] values, final int i) {
+        for (final Vector value : values) {
+            if (value.isNull(i)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     static VectorFn substring(final List<Bound> args, final CdbType type, final long nowMicros) {
@@ -134,7 +154,8 @@ final class TextFns {
             return Cast.exact(page -> {
                 final Vector values = binary.eval(page);
                 for (int i = 0, n = page.size; i < n; i++) {
-                    out.setLong(i, values.binaryLength(i));
+                    final int length = values.binaryLength(i);
+                    out.setLong(i, length < 0 ? Vector.NULL_LONG : length);
                 }
                 return out;
             }, CdbType.LONG, type);
@@ -143,7 +164,7 @@ final class TextFns {
         return Cast.exact(page -> {
             final Vector texts = text.eval(page);
             for (int i = 0, n = page.size; i < n; i++) {
-                out.setLong(i, texts.isNull(i) ? -1 : texts.textAt(i).length());
+                out.setLong(i, texts.isNull(i) ? Vector.NULL_LONG : texts.textAt(i).length());
             }
             return out;
         }, CdbType.LONG, type);

@@ -15,13 +15,13 @@ import dev.marregui.cdb.internal.vector.TextValues;
 import dev.marregui.cdb.internal.vector.Vector;
 
 /**
- * Conversions between the types, with QuestDB's results: DOUBLE to LONG truncates and is NULL when NaN or out of
- * range; text is read as {@link TextValues} says; numbers to BOOLEAN are true when nonzero; text to UUID
- * reads {@link Uuids#isText} and anything else is NULL, and a UUID converts to nothing but text
- * ({@link Signatures#castable}). Unlike QuestDB, which prints a NULL LONG or a NaN as {@code null} or {@code NaN},
- * NULL stays NULL. An array converts element by element; its text is {@code [1.0,null,2.0]}, and a text that is none is
- * NULL ({@link ArrayFns#read}). A BINARY value converts to and from text only, {@code \xdead}, and a text that is none
- * is NULL ({@link BinaryFns#read}).
+ * Conversions between the types: DOUBLE to LONG gives the nearest whole number, a tie the even one, or the one away
+ * from zero for a number the statement writes, as PostgreSQL does, and NULL for NaN or out of range; text is read as
+ * {@link TextValues} says; numbers to BOOLEAN are true when nonzero; text to UUID reads {@link Uuids#isText} and
+ * anything else is NULL, and a UUID converts to nothing but text ({@link Signatures#castable}). Unlike QuestDB, which
+ * prints a NULL LONG or a NaN as {@code null} or {@code NaN}, NULL stays NULL. An array converts element by
+ * element; its text is {@code [1.0,null,2.0]}, and a text that is none is NULL ({@link ArrayFns#read}). A BINARY
+ * value converts to and from text only, {@code \xdead}, and a text that is none is NULL ({@link BinaryFns#read}).
  */
 public final class Cast {
 
@@ -98,6 +98,51 @@ public final class Cast {
         return sameStorage(from, to) ? source : exact(source, from, to);
     }
 
+    /** {@code CAST} of {@code arg} to {@code type}. */
+    static VectorFn cast(final Bound arg, final CdbType type, final long nowMicros) {
+        return exact(isLongs(type) && Arithmetic.isWrittenDouble(arg) ? Arithmetic.wholes(arg, nowMicros)
+                : Functions.compile(arg, nowMicros), arg.type(), type);
+    }
+
+    /**
+     * {@code CAST} as it was before it rounded: a DOUBLE, or an element of a DOUBLE[], loses its fraction on the way to
+     * a LONG or a timestamp, a text is true only when it is the word, and a LONG only with its first character a digit
+     * or {@code -} and no blank after it; every other conversion is {@link #cast}'s. For a stored view made then.
+     */
+    static VectorFn truncatingCast(final Bound arg, final CdbType type, final long nowMicros) {
+        final CdbType from = arg.type();
+        final boolean text = from.isText() && (type == CdbType.BOOLEAN || type == CdbType.LONG);
+        final boolean array = from == CdbType.DOUBLE_ARRAY && type == CdbType.LONG_ARRAY;
+        if (!text && !array && (from != CdbType.DOUBLE || !isLongs(type))) {
+            return cast(arg, type, nowMicros);
+        }
+        final VectorFn source = Functions.compile(arg, nowMicros);
+        final Vector out = Vector.of(type, Page.CAPACITY);
+        return page -> {
+            final Vector in = source.eval(page);
+            if (array) {
+                out.clear();
+            }
+            for (int i = 0, n = page.size; i < n; i++) {
+                if (in.isNull(i)) {
+                    out.setNull(i);
+                } else if (array) {
+                    out.startArray(i);
+                    for (int k = 0, length = in.arrayLength(i); k < length; k++) {
+                        out.appendLong(i, wholeToLong(in.arrayDouble(i, k)));
+                    }
+                } else if (text && type == CdbType.LONG) {
+                    out.setLong(i, TextValues.toBareLong(in.textAt(i)));
+                } else if (text) {
+                    out.setBoolean(i, TextValues.toBoolean(in.textAt(i)));
+                } else {
+                    out.setLong(i, wholeToLong(in.getDouble(i)));
+                }
+            }
+            return out;
+        };
+    }
+
     /** {@code source} converted into a vector whose type is exactly {@code to}. */
     static VectorFn exact(final VectorFn source, final CdbType from, final CdbType to) {
         if (from == to) {
@@ -151,7 +196,7 @@ public final class Cast {
                         if (in.isNull(i)) {
                             out.setNull(i);
                         } else {
-                            out.setBoolean(i, asBoolean(in, i));
+                            out.setBits(i, asBoolean(in, i));
                         }
                     }
                 }
@@ -297,13 +342,13 @@ public final class Cast {
         };
     }
 
-    /** The value {@code i}, which is not NULL, as a BOOLEAN. */
-    private static boolean asBoolean(final Vector in, final int i) {
+    /** The value {@code i}, which is not NULL, as the bits of a BOOLEAN: NULL for a text that is none. */
+    private static byte asBoolean(final Vector in, final int i) {
         return switch (in.type) {
-            case LONG, TIMESTAMP, TIMESTAMP_NS -> in.getLong(i) != 0;
-            case DOUBLE -> in.getDouble(i) != 0;
-            case BOOLEAN -> in.getBoolean(i);
-            case SYMBOL, VARCHAR, JSON -> TextValues.toBoolean(in.textAt(i));
+            case LONG, TIMESTAMP, TIMESTAMP_NS -> (byte) (in.getLong(i) != 0 ? 1 : 0);
+            case DOUBLE -> (byte) (in.getDouble(i) != 0 ? 1 : 0);
+            case BOOLEAN -> in.getBits(i);
+            case SYMBOL, VARCHAR, JSON -> TextValues.readBoolean(in.textAt(i));
             case UUID -> throw uuidRead(CdbType.BOOLEAN);
             case DOUBLE_ARRAY, LONG_ARRAY, BINARY -> throw Vector.arrayRefused("convert", in.type, -1);
         };
@@ -395,8 +440,13 @@ public final class Cast {
         }
     }
 
-    /** NULL for NaN and for values outside the LONG range; otherwise truncated toward zero. */
+    /** NULL for NaN and for values outside the LONG range; otherwise the nearest LONG, a tie to the even one. */
     public static long doubleToLong(final double value) {
+        return wholeToLong(Math.rint(value));
+    }
+
+    // the whole part of value, NULL for NaN and out of range
+    private static long wholeToLong(final double value) {
         // 2^63 as a double: the first value past Long.MAX_VALUE
         if (Double.isNaN(value) || value >= 0x1p63 || value < -0x1p63) {
             return Vector.NULL_LONG;
@@ -426,8 +476,8 @@ public final class Cast {
     /**
      * Writes {@code text} to value {@code i} of {@code out} as {@code CAST} converts it to that vector's type; false,
      * with nothing written, or NULL for an array or a BINARY value, where {@code CAST} gives NULL for a text that is
-     * none, and for a BOOLEAN other than {@code true} and {@code false}, which {@code CAST} reads as false. JSON text
-     * is not checked.
+     * none, and for a BOOLEAN other than {@code true} and {@code false}, of which {@code CAST} reads more words. JSON
+     * text is not checked.
      */
     public static boolean read(final String text, final Vector out, final int i) {
         switch (out.type) {

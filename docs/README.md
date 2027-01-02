@@ -15,6 +15,7 @@ lives on one page; the others link to it. Start with the path that matches what 
 | [cdb](cdb.md) | Running the server, connecting clients, access, storage, durability, retention, backup and restore, monitoring, limits and embedding |
 | [Upgrading cdb](upgrading.md) | Moving to another release: what to replace, what cdb checks and logs on start, which feature needs which release, and how to go back |
 | [cdb SQL](cdb-sql.md) | The SQL cdb runs, taught on one example from the first query on: filters, aggregates, joins and `ASOF JOIN`, windows, `SAMPLE BY`, `LATEST ON`, making and changing tables, materialised views; then the reference of statements, grammar, casts, operators and functions |
+| [cdb and PostgreSQL](postgresql.md) | What a query answers as in PostgreSQL, what it answers otherwise and why, what cdb does not have, and how the two are compared |
 | [cdb's column types](types.md) | The twelve types a column can have: what each holds, its size and range, how it keeps `NULL`, how large a value can be, which one to choose, and the names from other databases that work |
 | [JSON in cdb](json.md) | Write and read JSON, check documents with schemas and filter arrays |
 | [cdb from Python](python.md) | Query results in a notebook or a script: installing the client, reading batch by batch, pandas, Polars and DuckDB, types and errors |
@@ -49,7 +50,8 @@ You have a cdb running and want to ask it questions.
 1. [cdb SQL](cdb-sql.md) from the start: each section builds on the one before.
 2. [cdb's column types](types.md), before you create a table of your own.
 3. The reference sections of cdb SQL when you need an exact statement, cast or function.
-4. [cdb](cdb.md) for the doors your SQL arrives through and the limits it runs under.
+4. [cdb and PostgreSQL](postgresql.md), when you bring a query from there.
+5. [cdb](cdb.md) for the doors your SQL arrives through and the limits it runs under.
 
 ### 2.3 Work on the engine
 

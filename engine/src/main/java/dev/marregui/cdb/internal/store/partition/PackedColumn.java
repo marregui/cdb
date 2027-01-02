@@ -296,8 +296,8 @@ final class PackedColumn implements ColumnSource {
 
     /**
      * The pre-filter of a SYMBOL column against {@code key}, -1 for a constant its dictionary lacks, which no row
-     * equals: takes and keeps rows as {@link #refine} does, those of {@code key} when {@code keepEqual}, the others, a
-     * NULL among them, when {@code keepOther}.
+     * equals: takes and keeps rows as {@link #refine} does, those of {@code key} when {@code keepEqual}, the other
+     * values when {@code keepOther}, and never a NULL.
      */
     int refineKeys(final long from, final int n, final int[] sel, final int count, final int key,
             final boolean keepEqual, final boolean keepOther) {
@@ -311,18 +311,43 @@ final class PackedColumn implements ColumnSource {
             final long base = plain ? 0L : bases[block];
             final boolean absent = key < 0 || key < bases[block] || key > base + mosts[block];
             if (keepOther || !absent) {
-                // a constant the block does not hold is compared as a number no code and no key is
-                final long wanted = absent ? Long.MIN_VALUE : key - base;
                 final int blockAt = (int) (((long) block << ZoneMap.BLOCK_SHIFT) - from);
+                // the code of key -1, a NULL's: no code of a block without one
+                final long none = -1L - base;
+                final boolean keepAll = keepOther && (keepEqual || absent);
+                if (keepOther && !keepAll && bases[block] < 0L) {
+                    kept = refineOthers(block, blockAt, sel, i, end, all, key - base, none, kept);
+                    i = end;
+                    continue;
+                }
+                // one comparison a row: where every value is kept, only a NULL has to go
+                final long wanted = keepAll ? none : key - base;
+                final boolean keepWanted = keepEqual && !keepAll;
                 for (int k = i; k < end; k++) {
                     final int offset = all ? k : sel[k];
                     final long at = offsets[block] + 4L * (offset - blockAt);
                     final long code = plain ? segment.get(U32, at) : codeAt(block, offset - blockAt);
                     sel[kept] = offset;
-                    kept += (code == wanted ? keepEqual : keepOther) ? 1 : 0;
+                    kept += (code == wanted ? keepWanted : keepOther) ? 1 : 0;
                 }
             }
             i = end;
+        }
+        return kept;
+    }
+
+    // refineKeys of the rows i to end of a block that holds a NULL, for the values that are not the one of code wanted:
+    // the one case that compares a row twice, in a loop of its own so that the others do not pay for it
+    private int refineOthers(final int block, final int blockAt, final int[] sel, final int i, final int end,
+            final boolean all, final long wanted, final long none, final int from) {
+        final boolean plain = forms[block] == PLAIN;
+        int kept = from;
+        for (int k = i; k < end; k++) {
+            final int offset = all ? k : sel[k];
+            final int at = offset - blockAt;
+            final long code = plain ? segment.get(U32, offsets[block] + 4L * at) : codeAt(block, at);
+            sel[kept] = offset;
+            kept += code != wanted && code != none ? 1 : 0;
         }
         return kept;
     }

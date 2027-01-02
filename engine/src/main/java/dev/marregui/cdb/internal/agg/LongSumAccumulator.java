@@ -95,7 +95,7 @@ final class LongSumAccumulator implements Accumulator {
     public void write(final int group, final Vector out, final int row) {
         final long sum = sums[group];
         if (seen[group] && (wraps[group] != 0 || sum == Vector.NULL_LONG)) {
-            throw new CdbException("cannot sum past the range of a LONG [use=sum(x::double)]", -1);
+            throw CdbException.numberOutOfRange("cannot sum past the range of a LONG [use=sum(x::double)]", -1);
         }
         Aggregates.writeLong(seen[group] ? sum : Vector.NULL_LONG, out, row);
     }

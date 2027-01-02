@@ -49,15 +49,15 @@ record Rel(Plan plan, List<Col> cols, int timestamp, List<Typed> typed, List<Unr
         final List<Col> cols = new ArrayList<>(def.columns().size());
         for (final ColumnDef c : def.columns()) {
             cols.add(new Col(qualifier, c.name(), c.type(),
-                    c.type() == CdbType.BOOLEAN && !c.nullAsFalse()));
+                    c.type() == CdbType.BOOLEAN && !c.nullAsFalse(), cols.size() == def.timestampIndex()));
         }
         return new Rel(scan, cols, def.timestampIndex());
     }
 
-    /** {@code cols} as the side of an outer join that a row may lack: each BOOLEAN of it can then be NULL. */
+    /** {@code cols} as the side of an outer join that a row may lack: each of them can then be NULL. */
     static List<Col> outer(final List<Col> cols) {
-        return cols.stream().map(c -> c.type() == CdbType.BOOLEAN
-                ? new Col(c.qualifier(), c.name(), c.type(), true) : c).toList();
+        return cols.stream().map(c -> new Col(c.qualifier(), c.name(), c.type(), c.type() == CdbType.BOOLEAN, false))
+                .toList();
     }
 
     /**
@@ -72,7 +72,8 @@ record Rel(Plan plan, List<Col> cols, int timestamp, List<Typed> typed, List<Unr
         final List<Col> out = new ArrayList<>(cols.size());
         for (int c = 0; c < cols.size(); c++) {
             exprs.add(bound(c));
-            out.add(new Col(cols.get(c).qualifier(), cols.get(c).name(), cols.get(c).type()));
+            out.add(new Col(cols.get(c).qualifier(), cols.get(c).name(), cols.get(c).type(), false,
+                    cols.get(c).present()));
         }
         return new Rel(new Plan.Project(plan, List.copyOf(exprs), plan.fields()), out, timestamp, typed, unreadable);
     }
@@ -89,7 +90,7 @@ record Rel(Plan plan, List<Col> cols, int timestamp, List<Typed> typed, List<Unr
         }
         final List<Col> out = new ArrayList<>();
         for (final Col c : cols) {
-            out.add(new Col(qualifier, c.name(), c.type(), c.nullable()));
+            out.add(new Col(qualifier, c.name(), c.type(), c.nullable(), c.present()));
         }
         return new Rel(plan, out, timestamp);
     }
@@ -145,6 +146,9 @@ record Rel(Plan plan, List<Col> cols, int timestamp, List<Typed> typed, List<Unr
             return typed.get(i - cols.size()).value();
         }
         final Bound column = new Bound.Column(i, cols.get(i).type());
+        if (cols.get(i).present()) {
+            return NullAsFalse.present(column);
+        }
         return cols.get(i).nullable() ? NullAsFalse.column(column) : column;
     }
 
@@ -213,12 +217,14 @@ record Rel(Plan plan, List<Col> cols, int timestamp, List<Typed> typed, List<Unr
     /**
      * One output column of a {@link Rel}. {@code nullable} is true for a BOOLEAN that its table stores as one that can
      * be NULL, or that an outer join gives a row without a match. It is false for any other type, and for a column a
-     * query computes, whose expression {@link NullAsFalse} has seen.
+     * query computes, whose expression {@link NullAsFalse} has seen. {@code present} is true for a column known to
+     * hold no NULL, of any type: the designated timestamp of a table, and what a query computes of it. Only
+     * {@link NullAsFalse} asks, so it is false for a computed column while that rule is not in use.
      */
-    record Col(String qualifier, String name, CdbType type, boolean nullable) {
+    record Col(String qualifier, String name, CdbType type, boolean nullable, boolean present) {
 
         Col(final String qualifier, final String name, final CdbType type) {
-            this(qualifier, name, type, false);
+            this(qualifier, name, type, false, false);
         }
     }
 

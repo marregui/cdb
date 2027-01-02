@@ -495,8 +495,12 @@ public final class PlanText {
     private static void sortKeys(final StringBuilder sink, final List<Plan.SortKey> keys) {
         sink.append('[');
         for (int i = 0; i < keys.size(); i++) {
-            sink.append(i > 0 ? ", " : "").append('$').append(keys.get(i).column());
-            sink.append(keys.get(i).descending() ? " desc" : "");
+            final Plan.SortKey key = keys.get(i);
+            sink.append(i > 0 ? ", " : "").append('$').append(key.column());
+            sink.append(key.descending() ? " desc" : "");
+            if (!key.nullsLargest()) {
+                sink.append(key.nullsFirst() ? " NULLS FIRST" : " NULLS LAST");
+            }
         }
         sink.append(']');
     }

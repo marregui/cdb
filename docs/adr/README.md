@@ -47,3 +47,4 @@ record takes the next number.
 | [0038](0038-cdb-partition-parts.md) | 2026-12-31 | cdb cuts a partition where a late row falls, and writes anew only what follows |
 | [0039](0039-cdb-span-joins.md) | 2027-01-01 | cdb joins on keys and a span of time by binary search, and reads only the right rows the left asks for, in an ASOF join too |
 | [0040](0040-cdb-engine-server-contract.md) | 2027-01-01 | The server reaches the engine through one interface, and its writers read pages by column |
+| [0041](0041-cdb-postgresql-answers.md) | 2027-01-01 | cdb answers as PostgreSQL does: NULL in comparisons, its place in an order, a sum past the range; a view that exists keeps its answers |

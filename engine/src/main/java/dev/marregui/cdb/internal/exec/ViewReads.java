@@ -462,7 +462,7 @@ final class ViewReads {
             } else {
                 final Plan rows = restricted(v, computed.fromMicros()[c], computed.toMicros()[c]);
                 pieces.add(ascending(rows, v.timestamp(), store) ? rows
-                        : new Plan.Sort(rows, List.of(new Plan.SortKey(v.timestamp(), false)), -1));
+                        : new Plan.Sort(rows, List.of(new Plan.SortKey(v.timestamp(), false, true)), -1));
                 c++;
             }
         }

@@ -48,7 +48,8 @@ final class EachQueryBinder {
     private Bound bind(final Ast.QueryBody body) {
         final Ast.Select select = supported(body);
         from(select.from());
-        final Bound where = select.where() == null ? null : inner().bindValue(select.where());
+        final Bound where = select.where() == null ? null
+                : NullAsFalse.condition(inner().bindCondition(select.where()));
         if (where != null && where.type() != CdbType.BOOLEAN) {
             throw new CdbException("cannot filter by non-boolean condition [type=" + where.type() + ']',
                     select.where().pos());

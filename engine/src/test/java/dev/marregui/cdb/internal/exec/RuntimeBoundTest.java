@@ -159,6 +159,25 @@ class RuntimeBoundTest {
         }
     }
 
+    /// Bounds narrowed to the NULLs leave out every value and keep the NULLs: x has none, and d has one in row 0.
+    @Test
+    void boundsNarrowedToNullsLeaveOutEveryValue() {
+        final Plan.Scan both = new Plan.Scan("t", new int[] {1, 2}, Long.MIN_VALUE, Long.MAX_VALUE, List.of(), false,
+                List.of(field("x", CdbType.LONG), field("d", CdbType.DOUBLE)));
+        final RuntimeBound longs = new RuntimeBound(0, CdbType.LONG);
+        final RuntimeBound doubles = new RuntimeBound(1, CdbType.DOUBLE);
+        longs.narrowToNulls();
+        doubles.narrowToNulls();
+        try (final FrameSource source = source(both)) {
+            assertThat(source.bind(longs)).isTrue();
+            assertThat(drain(source.open(0)).longs()).isEmpty();
+        }
+        try (final FrameSource source = source(both)) {
+            assertThat(source.bind(doubles)).isTrue();
+            assertThat(drain(source.open(0)).longs()).containsExactly(0L);
+        }
+    }
+
     /// The bound follows its column through a projection and a filter that cannot fail.
     @Test
     void theBoundReachesTheScanThroughAProjection() {

@@ -65,6 +65,11 @@ final class Binder {
         return NullAsFalse.constant(typed(bind(expr), CdbType.VARCHAR));
     }
 
+    /** {@code expr} bound as a condition; a NULL alone is BOOLEAN. */
+    Bound bindCondition(final Ast.Expr expr) {
+        return NullAsFalse.constant(typed(bind(expr), CdbType.BOOLEAN));
+    }
+
     /** {@code expr} bound; a bare NULL is a constant of no type yet, which its caller types. */
     Bound bind(final Ast.Expr expr) {
         return NullAsFalse.computed(bound(expr));
@@ -173,7 +178,7 @@ final class Binder {
 
     /**
      * The cast a statement writes. A constant that is no UUID, array or BINARY is refused, where a value of a row
-     * becomes NULL: NULL equals NULL, so a mistyped constant would match every row without a value.
+     * becomes NULL: as NULL, a mistyped constant would answer NULL for every row, and say nothing of the mistake.
      */
     private static Bound explicitCast(final Bound b, final CdbType to, final int pos) {
         if (b.type() != null && !Signatures.castable(b.type(), to)) {
@@ -251,7 +256,8 @@ final class Binder {
     }
 
     /**
-     * {@code function} over {@code args}, after typing NULLs as the first typed argument and, where a TIMESTAMP meets a
+     * {@code function} over {@code args}, after typing NULLs as the first typed argument, or as BOOLEAN where
+     * {@code and}, {@code or} or {@code not} has no other, and, where a TIMESTAMP meets a
      * string constant in a comparison or an addition, reading the string as a timestamp; where a LONG or DOUBLE meets
      * one in a comparison or {@code in}, reading it as that number ({@link #number}); where a UUID meets one in a
      * comparison, reading it as a UUID.
@@ -272,13 +278,16 @@ final class Binder {
             hasJson |= a.type() == CdbType.JSON;
         }
         final boolean mixedJsonTimestamp = timestamp != null && hasJson;
-        final boolean coerce = timestamp != null && !mixedJsonTimestamp
-                && (Signatures.isComparison(function) || "between".equals(function) || "in".equals(function)
-                || "not_in".equals(function));
+        final boolean compares = Signatures.isComparison(function) || Signatures.isDistinctness(function);
+        final boolean ranged = "between".equals(function) || "between_symmetric".equals(function);
+        final boolean listed = "in".equals(function) || "not_in".equals(function);
+        final boolean coerce = timestamp != null && !mixedJsonTimestamp && (compares || ranged || listed);
         // A constructor preserves each argument's type. A bare NULL must stay nullable even next to BOOLEAN.
         final boolean constructor = "json_array".equals(function) || "json_object".equals(function)
                 || Parser.JSON_OBJECT_ABSENT.equals(function);
-        final CdbType nullType = first == null || constructor ? CdbType.VARCHAR : first;
+        final boolean logical = "and".equals(function) || "or".equals(function) || "not".equals(function);
+        final CdbType untyped = logical ? CdbType.BOOLEAN : CdbType.VARCHAR;
+        final CdbType nullType = first == null || constructor ? untyped : first;
         final List<Bound> out = new ArrayList<>(args.size());
         for (final Bound a : args) {
             final Bound t = typed(a, nullType);
@@ -291,17 +300,16 @@ final class Binder {
                 out.add(t);
             }
         }
-        final boolean listed = "in".equals(function) || "not_in".equals(function);
-        if (Signatures.isComparison(function) || listed || "dot_product".equals(function)) {
+        if (compares || listed || "dot_product".equals(function)) {
             textsAsArrays(out);
         } else if ("||".equals(function) || "concat".equals(function) || "coalesce".equals(function)) {
             textsAsBytes(out);
         }
-        if (timestamp == null && (Signatures.isComparison(function) || listed || "between".equals(function))) {
+        if (timestamp == null && (compares || listed || ranged)) {
             jsonValues(out, pos);
             textsAsUuids(out, pos);
         }
-        if (timestamp != CdbType.TIMESTAMP_NS && !mixedJsonTimestamp && (Signatures.isComparison(function) || listed)) {
+        if (timestamp != CdbType.TIMESTAMP_NS && !mixedJsonTimestamp && (compares || listed)) {
             textsAsNumbers(function, out, pos);
         }
         out.replaceAll(NullAsFalse::constant);
@@ -680,15 +688,18 @@ final class Binder {
         return b;
     }
 
-    /** A CASE with an operand compares it with each WHEN; NULL branches take the first typed branch's type. */
+    /**
+     * A CASE with an operand is true for a WHEN that equals it, so never for a NULL; NULL branches take the first typed
+     * branch's type.
+     */
     private Bound caseOf(final Ast.Expr operand, final List<Ast.When> whens, final Ast.Expr otherwise, final int pos) {
         final List<Bound> args = new ArrayList<>();
         final Bound subject = operand == null || operand instanceof Ast.Literal ? null : bind(operand);
         for (final Ast.When w : whens) {
             // a wire's parameter may be bytes for one WHEN and a text for the next: a constant of its own for each
             final Bound compared = operand instanceof Ast.Literal ? bind(operand) : subject;
-            args.add(compared == null ? bind(w.condition())
-                    : call("=", List.of(compared, bind(w.condition())), pos));
+            args.add(compared == null ? typed(bind(w.condition()), CdbType.BOOLEAN)
+                    : NullAsFalse.computed(call("=", List.of(compared, bind(w.condition())), pos)));
             args.add(bind(w.value()));
         }
         if (otherwise != null) {
@@ -733,18 +744,28 @@ final class Binder {
                     continue;
                 }
                 final Bound one = new Bound.Call("and", List.of(
-                        new Bound.Call(">=", List.of(subject, new Bound.Constant(range[0], type)),
-                                CdbType.BOOLEAN),
-                        new Bound.Call(nanos ? "<=" : "<", List.of(subject, new Bound.Constant(range[1], type)),
-                                CdbType.BOOLEAN)), CdbType.BOOLEAN);
+                        NullAsFalse.computed(new Bound.Call(">=", List.of(subject, new Bound.Constant(range[0], type)),
+                                CdbType.BOOLEAN)),
+                        NullAsFalse.computed(new Bound.Call(nanos ? "<=" : "<",
+                                List.of(subject, new Bound.Constant(range[1], type)), CdbType.BOOLEAN))),
+                        CdbType.BOOLEAN);
                 any = any == null ? one : new Bound.Call("or", List.of(any, one), CdbType.BOOLEAN);
             }
-            return negate(any == null ? new Bound.Constant(false, CdbType.BOOLEAN) : any, in.not());
+            return negate(any == null ? noInstant(subject) : any, in.not());
         }
         final List<Bound> args = new ArrayList<>();
         args.add(subject);
         args.addAll(values);
         return call(in.not() ? "not_in" : "in", args, in.pos());
+    }
+
+    /**
+     * {@code subject}, a TIMESTAMP_NS, in intervals that hold none of its instants: false, and NULL for a NULL, which
+     * {@code subject < subject} is. The designated timestamp is never NULL.
+     */
+    private Bound noInstant(final Bound subject) {
+        return Pruning.isColumn(subject, rel.timestamp()) ? new Bound.Constant(false, CdbType.BOOLEAN)
+                : new Bound.Call("<", List.of(subject, subject), CdbType.BOOLEAN);
     }
 
     /**
@@ -803,7 +824,8 @@ final class Binder {
     }
 
     private static Bound negate(final Bound b, final boolean not) {
-        return not ? new Bound.Call("not", List.of(b), CdbType.BOOLEAN) : b;
+        final Bound written = NullAsFalse.computed(b);
+        return not ? new Bound.Call("not", List.of(written), CdbType.BOOLEAN) : written;
     }
 
     private static CdbType type(final String function, final List<Bound> args, final int pos) {

@@ -11,9 +11,9 @@ import dev.marregui.cdb.internal.vector.QueryMemory;
 import dev.marregui.cdb.internal.vector.Vector;
 
 /**
- * {@code like} and {@code ilike} over {@link TextPattern}. A NULL text or pattern, and an empty pattern, match
- * nothing, as in QuestDB. A constant pattern that ends with {@code \} is refused; a per-row one matches nothing.
- * A cancel of the query ends the work within a page.
+ * {@code like} and {@code ilike} over {@link TextPattern}, NULL for a NULL text or pattern. An empty pattern matches
+ * the empty text, as in PostgreSQL. A constant pattern that ends with {@code \} is refused; a per-row one matches
+ * nothing. A cancel of the query ends the work within a page.
  */
 final class Like {
 
@@ -26,14 +26,16 @@ final class Like {
         final TextPattern pattern = new TextPattern();
         final TextPattern.Work work = new TextPattern.Work(QueryMemory::checkCancelled);
         final VectorFn patterns;
+        final String constant;
         if (args.get(1) instanceof Bound.Constant(Object value, CdbType _)) {
             patterns = null;
-            final String constant = value == null ? null : value.toString();
+            constant = value == null ? null : value.toString();
             if (!pattern.of(constant, ignoreCase)) {
                 throw new CdbException("LIKE pattern must not end with escape character [pattern=" + constant + ']',
                         -1);
             }
         } else {
+            constant = null;
             patterns = Cast.arg(args.get(1), CdbType.VARCHAR, nowMicros);
         }
         final Vector out = Vector.of(CdbType.BOOLEAN, Page.CAPACITY);
@@ -41,10 +43,16 @@ final class Like {
             final Vector texts = text.eval(page);
             final Vector rowPatterns = patterns == null ? null : patterns.eval(page);
             for (int i = 0, n = page.size; i < n; i++) {
-                if (rowPatterns != null) {
-                    pattern.of(rowPatterns.textAt(i), ignoreCase);
+                final String rowPattern = rowPatterns == null ? constant : rowPatterns.textAt(i);
+                if (rowPattern == null || texts.isNull(i)) {
+                    out.setBits(i, Vector.NULL_BOOLEAN);
+                    continue;
                 }
-                out.setBoolean(i, !texts.isNull(i) && pattern.matches(texts.textAt(i), ignoreCase, work));
+                if (rowPatterns != null) {
+                    pattern.of(rowPattern, ignoreCase);
+                }
+                final String value = texts.textAt(i);
+                out.setBoolean(i, rowPattern.isEmpty() ? value.isEmpty() : pattern.matches(value, ignoreCase, work));
             }
             return out;
         }, CdbType.BOOLEAN, type);

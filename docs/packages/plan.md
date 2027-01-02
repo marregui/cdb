@@ -72,6 +72,9 @@ A numeric scan term is a prefilter. Rows with NULL pass it, and the `Filter` abo
 exact text term or a designated timestamp condition that the scan range fully enforces from the `Filter`. When every
 condition is enforced by the scan, the `Filter` disappears.
 
+A `Plan.SortKey` says where its NULLs come. `EXPLAIN` names the place only when it is not the usual one, which is last
+ascending and first descending: `Sort [$0 NULLS FIRST]`, `Sort [$0 desc NULLS LAST]`.
+
 ### 2.3 The nodes of a change
 
 `Plan.Change` is its own sealed family: `CreateTable`, `Insert`, `Update`, `Delete`, `Truncate`, `DropPartitions`,

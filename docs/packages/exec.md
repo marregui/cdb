@@ -133,7 +133,7 @@ document that `json_each` repeats does not count to that. A cursor gives a page 
 - `borrow()`: the page is lent until the next call. A scan of millions of rows can then fill the same page over and
   over instead of making a new one each time.
 
-A caller of `borrow()` that keeps a reference reads wrong rows later, with no error. So only eleven classes may call it,
+A caller of `borrow()` that keeps a reference reads wrong rows later, with no error. So only twelve classes may call it,
 and `CdbArchitectureTest` holds the list. The reasons are in [ADR 0009](../adr/0009-cdb-page-borrow.md).
 
 `FilterCursor` packs the rows it keeps into full pages, so a filter that keeps 1 row in 100 does not hand on a hundred
@@ -216,10 +216,10 @@ Four small classes hold rows for the operators that need more than a page.
 | Used for | -0.0 and 0.0 | NULL |
 |---|---|---|
 | sets: `DISTINCT`, `UNION` and the like | different | equal to NULL |
-| the `=` of a join | equal | equal to NULL |
-| `ORDER BY`, ascending; `DESC` turns it round | equal | before every value, but a `DOUBLE` NULL after every number |
+| the `=` of a join | equal | equal to nothing; equal to NULL under `IS NOT DISTINCT FROM` |
+| `ORDER BY`, ascending; `DESC` turns it round | equal | after every value; `NULLS FIRST` and `NULLS LAST` choose |
 
-A BOOLEAN is compared and hashed by its byte, so NULL is never taken for false. In order it comes as NULL, false, true.
+A BOOLEAN is compared and hashed by its byte, so NULL is never taken for false. In order it comes as false, true, NULL.
 
 ### 2.7 Sorting, and reading late
 
@@ -262,11 +262,13 @@ A limit of at most a page, from either end, over a scan that no condition thins 
 `JoinCursor` reads its right input whole at the first `next`. Then it streams the left one. Rows come out in the order
 of the left input, and for one left row in the order of the right.
 
-- **By hash**, when the condition is one `=` between an expression of the left and one of the right that are stored
-  alike. A key that is a column is read where it is; a computed one is evaluated once per row, and only when nothing in
-  it can fail (`Functions.neverFails`), as a hash join computes keys that a loop would never reach. The right's computed keys
-  stay in memory beside its rows: for a long text that is a second copy, which the loop does not need. Equal keys hang
-  together in a chain. `build` fills the chains from the last row back, so a chain reads in input order.
+- **By hash**, when the condition is one `=` or `IS NOT DISTINCT FROM` between an expression of the left and one of the
+  right that are stored alike. Under `=` the right's rows with a NULL key are taken out of their chain once it is built,
+  so no left row finds them. A key that is a column is read where it is; a computed one is evaluated once per row, and
+  only when nothing in it can fail (`Functions.neverFails`), as a hash join computes keys that a loop would never reach.
+  The right's computed keys stay in memory beside its rows: for a long text that is a second copy, which the loop does
+  not need. Equal keys hang together in a chain. `build` fills the chains from the last row back, so a chain reads in
+  input order.
 - **By loop** otherwise. The condition is evaluated for each left row over each page of the right side.
 
 **By key and time span**, `SpanJoinCursor` runs an inner or left join whose condition names keys and bounds the right's
@@ -298,7 +300,8 @@ at once and reads no left row.
 In parallel (`FrameJoin`) the frames share the finished table and only read it. In an inner hash join whose left
 key is a plain LONG or timestamp column of a scan, the lowest and the highest right key bound that scan (`RuntimeBound`),
 so it skips the blocks whose keys all lie outside. A key that the left computes, or a left that is itself a join, is not
-bounded. Rows with a NULL key still come through, as NULL matches NULL. A join can make far more rows than it
+bounded. Rows with a NULL key still come through, as `IS NOT DISTINCT FROM` matches them; under `=` they then find
+nothing. A join can make far more rows than it
 reads, so a worker keeps at most 65,536 result rows per frame. Past that, or without memory to read ahead, the frame is
 joined again by the query's thread, page by page.
 
@@ -487,6 +490,8 @@ it was.
 | `ScanFilter` | the part of a filter its scan decides: by dictionary value, or on the filter's own columns |
 | `FilterCursor` | keeps the rows whose condition is true, packed into full pages |
 | `ProjectCursor` | computes the output columns, passing plain ones on |
+| `RangeStop` | where a page stops when a row's value leaves its range: the rows before it go on, the error follows |
+| `RangedInput` | the input of an operator that gathers rows: it ends at the row whose value leaves its range, and the error comes after the rows gathered |
 | `LimitCursor` | cuts the rows by position, from the start or from the end, and closes its input early; leaving out the last `b` rows, it holds a page only until `b` rows follow it |
 | `ReversedCursor` | the rows of its input from last to first, for a limit read from the end |
 | `JsonEachCursor` | one row per element of a JSON value |
@@ -541,7 +546,7 @@ serial answer, and `SqlDifferentialTest` compares random queries with the answer
 |---|---|---|
 | add a plan node | `Executor.build`, `noteQuery` | `ExecutorExplainTest`, `SqlDifferentialTest` |
 | make an operator parallel | `Executor.parallel`, `FrameSource.submit` | `ParallelEquivalenceTest`, `ParallelLifecycleTest` |
-| let a cursor borrow | its call of `child.borrow()`, the list in `CdbArchitectureTest` | `PageBorrowTest`, `CdbArchitectureTest` |
+| let a cursor borrow | its call of `borrow()`, the list in `CdbArchitectureTest` | `PageBorrowTest`, `CdbArchitectureTest` |
 | speed up a scan's terms | `ScanCursor.select`, `reorder` | `ScanCursorTest`, `ShiftingSelectivityTest`, `ScanTermsCorruptTextTest` |
 | change how groups are found | `AggKeys`, `AggTable.add` | `AggSymbolKeyTest`, `AggTableMergeTest`, `GroupLimitTest` |
 | add a bucket unit or a fill | `AggBuckets`, `SampleByCursor.layOutFill` | `AggBucketsTest`, `SampleByCursorTest`, `SampleByRunsTest` |

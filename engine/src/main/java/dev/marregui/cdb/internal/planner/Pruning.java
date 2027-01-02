@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 
+import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.Timestamps;
 import dev.marregui.cdb.internal.expr.Functions;
@@ -43,11 +44,15 @@ final class Pruning {
             }
             return;
         }
-        if ("between".equals(function)) {
+        if (isBetween(function)) {
             final Long lo = longValue(type, args.get(1), nowMicros);
             final Long hi = longValue(type, args.get(2), nowMicros);
             if (isColumn(args.getFirst(), ts) && lo != null && hi != null) {
-                // BETWEEN swaps reversed bounds, so the range is from the smaller to the larger
+                if (lo > hi && "between".equals(function)) {
+                    // only SYMMETRIC swaps reversed bounds: without it no row is between them
+                    empty(range);
+                    return;
+                }
                 lower(range, Math.min(lo, hi));
                 upper(range, after(Math.max(lo, hi)));
             }
@@ -67,7 +72,8 @@ final class Pruning {
 
     /**
      * {@code range} narrowed by {@code where} through {@link #narrow}, true when every top-level AND term is one it
-     * narrows by exactly: a bound on column {@code ts} by a value known at plan time.
+     * narrows by exactly: a bound on column {@code ts} by a value known at plan time. A bound out of its type's range
+     * is an error, as {@code where} then names no stretch of time.
      */
     static boolean exact(
             final Bound where,
@@ -87,14 +93,14 @@ final class Pruning {
             }
             return true;
         }
-        if ("between".equals(function)) {
-            if (!isColumn(args.getFirst(), ts) || longValue(type, args.get(1), nowMicros) == null
-                    || longValue(type, args.get(2), nowMicros) == null) {
+        if (isBetween(function)) {
+            if (!isColumn(args.getFirst(), ts) || valueOf(type, args.get(1), nowMicros) == null
+                    || valueOf(type, args.get(2), nowMicros) == null) {
                 return false;
             }
         } else if (Signatures.isComparison(function) && !"!=".equals(function)) {
-            final Long right = longValue(type, args.getLast(), nowMicros);
-            final Long left = longValue(type, args.getFirst(), nowMicros);
+            final Long right = valueOf(type, args.getLast(), nowMicros);
+            final Long left = valueOf(type, args.getFirst(), nowMicros);
             final boolean columnLeft = isColumn(args.getFirst(), ts) && right != null;
             if (!columnLeft && !(isColumn(args.getLast(), ts) && left != null)) {
                 return false;
@@ -127,7 +133,7 @@ final class Pruning {
         if (!(term instanceof Bound.Call(final String function, final List<Bound> args, final CdbType _))) {
             return false;
         }
-        if ("between".equals(function)) {
+        if (isBetween(function)) {
             return isColumn(args.getFirst(), ts) && beforeOpenEnd(args.get(1), type)
                     && beforeOpenEnd(args.get(2), type);
         }
@@ -179,9 +185,7 @@ final class Pruning {
             return null;
         }
         if (parts.isEmpty()) {
-            // any empty range but one at Long.MAX_VALUE, the open end, which holds the last instant
-            range[0] = 0;
-            range[1] = 0;
+            empty(range);
             return null;
         }
         range[0] = parts.getFirst()[0];
@@ -249,10 +253,14 @@ final class Pruning {
         if (!exact(where, ts, type, nowMicros, new long[] {Long.MIN_VALUE, Long.MAX_VALUE})) {
             return null;
         }
-        if ("between".equals(function)) {
+        if (isBetween(function)) {
             final long one = longValue(type, args.get(1), nowMicros);
             final long other = longValue(type, args.get(2), nowMicros);
-            addRange(out, Math.min(one, other), Math.max(one, other));
+            if ("between".equals(function)) {
+                addRange(out, one, other);
+            } else {
+                addRange(out, Math.min(one, other), Math.max(one, other));
+            }
             return out;
         }
         final boolean onLeft = isColumn(args.getFirst(), ts);
@@ -331,6 +339,12 @@ final class Pruning {
         return value == Long.MAX_VALUE ? value : value + 1;
     }
 
+    // any empty range but one at Long.MAX_VALUE, the open end, which holds the last instant
+    private static void empty(final long[] range) {
+        range[0] = 0;
+        range[1] = 0;
+    }
+
     static String flip(final String op) {
         return switch (op) {
             case ">" -> "<";
@@ -349,12 +363,32 @@ final class Pruning {
         range[1] = Math.min(range[1], value);
     }
 
+    /** Whether {@code function} is {@code BETWEEN}, which reversed bounds make empty, or its SYMMETRIC form. */
+    static boolean isBetween(final String function) {
+        return "between".equals(function) || "between_symmetric".equals(function);
+    }
+
     static boolean isColumn(final Bound b, final int ts) {
         return b instanceof Bound.Column(final int index, final CdbType _) && index == ts;
     }
 
-    /** A comparison constant in the column's storage unit, or null if the raw column cannot be compared. */
+    /**
+     * A comparison constant in the column's storage unit, or null if the raw column cannot be compared, or the constant
+     * is out of its type's range: whether that value is asked for is known when the filter meets a row.
+     */
     static Long longValue(final CdbType column, final Bound b, final long nowMicros) {
+        try {
+            return valueOf(column, b, nowMicros);
+        } catch (final CdbException e) {
+            if (!e.isOutOfRange()) {
+                throw e;
+            }
+            return null;
+        }
+    }
+
+    // longValue's constant; one out of its type's range is an error
+    private static Long valueOf(final CdbType column, final Bound b, final long nowMicros) {
         if (column == CdbType.TIMESTAMP && b.type() == CdbType.TIMESTAMP_NS) {
             return null;
         }
@@ -403,7 +437,7 @@ final class Pruning {
             }
             return value;
         }
-        if ("dateadd".equals(function)
+        if (("dateadd".equals(function) || "wrapping_dateadd".equals(function))
                 && args.getFirst() instanceof Bound.Constant(final String unit, final CdbType _)
                 && args.get(1) instanceof Bound.Constant(final Long amount, final CdbType _)) {
             final Long base = fold(args.get(2), nowMicros);
@@ -413,22 +447,32 @@ final class Pruning {
             if (type == CdbType.TIMESTAMP) {
                 return Times.dateadd(unit, amount, base, -1);
             }
-            final List<Bound> constants = List.of(args.getFirst(), args.get(1), new Bound.Constant(base, type));
-            return Functions.compile(new Bound.Call(function, constants, type), nowMicros)
-                    .eval(new Page(new Vector[0], 1)).getLong(0);
+            return evaluated(function, List.of(args.getFirst(), args.get(1), new Bound.Constant(base, type)), type,
+                    nowMicros);
         }
-        if (("+".equals(function) || "-".equals(function)) && type.isTimestamp()
+        final boolean adds = "+".equals(function) || "wrapping_add".equals(function);
+        if ((adds || "-".equals(function) || "wrapping_sub".equals(function)) && type.isTimestamp()
                 && args.getFirst().type() == type
                 && args.getLast() instanceof Bound.Constant(final Long n, final CdbType operandType)
                 && operandType == CdbType.LONG) {
             final Long base = fold(args.getFirst(), nowMicros);
-            if (base != null && type == CdbType.TIMESTAMP_NS) {
-                return "+".equals(function) ? Timestamps.addNanosOrNull(base, n)
-                        : Timestamps.subtractNanosOrNull(base, n);
+            if (base == null || base == Long.MIN_VALUE || n == Long.MIN_VALUE) {
+                return null;
             }
-            return base == null || base == Long.MIN_VALUE || n == Long.MIN_VALUE
-                    ? null : "+".equals(function) ? base + n : base - n;
+            // the operator that fails out of range for a wrapping one too, which then gives no bound
+            return evaluated(adds ? "+" : "-", List.of(new Bound.Constant(base, type), args.getLast()), type,
+                    nowMicros);
         }
         return null;
+    }
+
+    private static long evaluated(
+            final String function,
+            final List<Bound> constants,
+            final CdbType type,
+            final long nowMicros
+    ) {
+        return Functions.compile(new Bound.Call(function, constants, type), nowMicros)
+                .eval(new Page(new Vector[0], 1)).getLong(0);
     }
 }

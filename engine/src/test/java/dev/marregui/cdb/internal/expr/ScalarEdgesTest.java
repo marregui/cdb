@@ -55,11 +55,6 @@ class ScalarEdgesTest {
         // calendar months keep the nanoseconds and clamp the day
         "dateadd('M', -1, n) | 2026-02-28T10:20:30.123456789Z",
         "dateadd('y', 1, n) | 2027-03-31T10:20:30.123456789Z",
-        "dateadd('M', 7201, n) | NULL",
-        "dateadd('M', -7201, n) | NULL",
-        "dateadd('y', big, n) | NULL",
-        "dateadd('M', 7200, n) | NULL",
-        "dateadd('d', big, n) | NULL",
         "datediff('M', old, n) | 3914",
         "datediff('y', old, n) | 326",
         "datediff('y', n, old) | 326",
@@ -78,7 +73,7 @@ class ScalarEdgesTest {
         // a conversion reads the value, or gives NULL where it has none
         "d::BOOLEAN | true",
         "l::BOOLEAN | true",
-        "v::BOOLEAN | false",
+        "v::BOOLEAN | NULL",
         "b::DOUBLE | 1.0",
         "b::LONG | 1",
         "v::LONG | NULL",
@@ -106,14 +101,13 @@ class ScalarEdgesTest {
         "json_array(la, da, u, x::VARCHAR) | [[1,2],[1.5,2.5],\"a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11\",\"\\\\x00ff\"]",
         "j = u | false",
         "j IN (doc::JSON, NULL) | true",
-        "j IN (NULL, JSON: 1) | false",
-        "j NOT IN (NULL, JSON: 1) | true",
+        "j IN (NULL, JSON: 1) | NULL",
+        "j NOT IN (NULL, JSON: 1) | NULL",
         "json_any('[\"a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11\"]', x => x = u) | true",
         "json_any(JSON: [[1,2]], x => x = la) | true",
         "json_any(JSON: [[1,3]], x => x = la) | false",
         "'[]'::LONG[] | []",
         "'[ ]'::DOUBLE[] | []",
-        "(0 - big)::TIMESTAMP - n | NULL",
         "round('Infinity'::DOUBLE, 2) | NULL",
         "round('Infinity'::DOUBLE) | NULL",
         "j IN (doc::JSON, j) | true",
@@ -150,13 +144,13 @@ class ScalarEdgesTest {
         "array_position(da, 2.5) | 2",
         "array_position(la, 2.0) | 2",
         "array_position(la, 3) | NULL",
-        "s LIKE NULL | false"
+        "s LIKE NULL | NULL"
     })
     void valueOf(final String expression, final String expected) {
         assertThat(text(expression, 1)).as(expression).isEqualTo(expected);
     }
 
-    /// The same of the row of NULLs: NULL, or false where the type has no NULL.
+    /// The same of the row of NULLs: NULL, but for what reads a NULL as a value.
     @ParameterizedTest
     @CsvSource(delimiter = '|', quoteCharacter = '~', nullValues = "NULL", value = {
         "dateadd('M', 1, n) | NULL",
@@ -183,23 +177,21 @@ class ScalarEdgesTest {
         "x::SYMBOL | NULL",
         "la::DOUBLE[] | NULL",
         "concat('x', la, 'y') | xy",
-        "u = us | NULL_EQUALS",
+        "u = us | NULL",
         "json_array(l, d, u, la, x::VARCHAR) | [null,null,null,null,null]",
         "json_contains(j, '1') | false",
         "json_contains('1', j) | false",
-        "j < l | false",
-        "j >= l | true",
+        "j < l | NULL",
+        "j >= l | NULL",
         "json_any(JSON: [1], x => x = l) | false",
-        "j IN (NULL, JSON: 1) | true",
+        "j IN (NULL, JSON: 1) | NULL",
         "dim_length(la, 1) | NULL",
         "dim_length(ARRAY[1], l) | NULL",
         "array_position(la, 1) | NULL",
         "array_position(ARRAY[1, 2], l) | NULL"
     })
     void valueOfNull(final String expression, final String expected) {
-        final String text = text(expression, 2);
-        // NULL equals NULL, as QuestDB has it
-        assertThat(text).as(expression).isEqualTo("NULL_EQUALS".equals(expected) ? "true" : expected);
+        assertThat(text(expression, 2)).as(expression).isEqualTo(expected);
     }
 
     /// A unit, a text or an argument the function does not know fails the statement.
@@ -225,6 +217,43 @@ class ScalarEdgesTest {
                 .hasMessageNotContainingAny("unknown function [", "cannot find column");
     }
 
+    /// A LONG or an instant that leaves the range of its type fails with the type's name, as in PostgreSQL.
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '~', value = {
+        "dateadd('M', 7201, n) | TIMESTAMP_NS",
+        "dateadd('M', -7201, n) | TIMESTAMP_NS",
+        "dateadd('y', big, n) | TIMESTAMP_NS",
+        "dateadd('M', 7200, n) | TIMESTAMP_NS",
+        "dateadd('d', big, n) | TIMESTAMP_NS",
+        "dateadd('n', 1, big::TIMESTAMP_NS) | TIMESTAMP_NS",
+        "dateadd('y', big, ts) | TIMESTAMP",
+        "dateadd('M', 7014649, ts) | TIMESTAMP",
+        "dateadd('M', -7014649, ts) | TIMESTAMP",
+        "dateadd('M', 1, big::TIMESTAMP) | TIMESTAMP",
+        "dateadd('M', -1, (0 - big)::TIMESTAMP) | TIMESTAMP",
+        "dateadd('d', big, ts) | TIMESTAMP",
+        "dateadd('s', 1, big::TIMESTAMP) | TIMESTAMP",
+        "(0 - big)::TIMESTAMP - n | LONG",
+        "n - (0 - big)::TIMESTAMP | LONG",
+        "n - (0 - big)::TIMESTAMP_NS | LONG",
+        "n + big | TIMESTAMP_NS",
+        "ts + big | TIMESTAMP",
+        "big::TIMESTAMP - '1969-12-31'::TIMESTAMP | LONG",
+        "big + l | LONG",
+        "0 - big - 2 | LONG",
+        "0 - big - 1 | LONG",
+        "big * l | LONG",
+        "ARRAY[big] + 1 | LONG",
+        "array_sum(ARRAY[big, l]) | LONG",
+        "array_cum_sum(ARRAY[big, l]) | LONG",
+        "dot_product(ARRAY[big], la[1:2]) + big | LONG",
+        "dot_product(ARRAY[big, 1], la) | LONG"
+    })
+    void outOfRange(final String expression, final String type) {
+        assertThatThrownBy(() -> text(expression, 1)).as(expression).isInstanceOf(CdbException.class)
+                .hasMessageStartingWith("value out of range for " + type + " [");
+    }
+
     /// A sequence of a start that is NULL stays NULL.
     @Test
     void sequenceOfNoStart() {
@@ -245,9 +274,10 @@ class ScalarEdgesTest {
         }
         for (final String in : List.of("u IN (" + uuids + ')', "d IN (" + doubles + ')', "v IN (" + texts + ')')) {
             assertThat(text(in, 1)).as(in).isEqualTo("true");
-            assertThat(text(in, 2)).as(in).isEqualTo("false");
+            assertThat(text(in, 2)).as(in).isNull();
             final String notIn = in.replace(" IN ", " NOT IN ");
             assertThat(text(notIn, 1)).as(notIn).isEqualTo("false");
+            assertThat(text(notIn, 2)).as(notIn).isNull();
             assertThat(cdb.run("SELECT id FROM t WHERE id > 5 AND " + in).rowCount()).as(in).isZero();
         }
     }

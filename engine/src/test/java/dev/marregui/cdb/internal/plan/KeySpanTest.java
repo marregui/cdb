@@ -4,7 +4,6 @@ import java.util.List;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import dev.marregui.cdb.CdbType;
@@ -38,15 +37,17 @@ class KeySpanTest {
     /// the end itself out.
     @Test
     void aComparisonGivesTheEndItPuts() {
-        assertThat(span(KEY, call(">", TIME, LOW)).ends()).containsExactly(new KeySpan.Ends(LOW, null, true));
-        assertThat(span(KEY, call(">=", TIME, LOW)).ends()).containsExactly(new KeySpan.Ends(LOW, null, false));
-        assertThat(span(KEY, call("<", TIME, LOW)).ends()).containsExactly(new KeySpan.Ends(null, LOW, true));
-        assertThat(span(KEY, call("<=", TIME, LOW)).ends()).containsExactly(new KeySpan.Ends(null, LOW, false));
-        assertThat(span(KEY, call(">", LOW, TIME)).ends()).containsExactly(new KeySpan.Ends(null, LOW, true));
-        assertThat(span(KEY, call("<=", LOW, TIME)).ends()).containsExactly(new KeySpan.Ends(LOW, null, false));
-        assertThat(span(KEY, call("=", TIME, LOW)).ends()).containsExactly(new KeySpan.Ends(LOW, LOW, false));
+        assertThat(span(KEY, call(">", TIME, LOW)).ends()).containsExactly(new KeySpan.Ends(LOW, null, true, false));
+        assertThat(span(KEY, call(">=", TIME, LOW)).ends()).containsExactly(new KeySpan.Ends(LOW, null, false, false));
+        assertThat(span(KEY, call("<", TIME, LOW)).ends()).containsExactly(new KeySpan.Ends(null, LOW, true, false));
+        assertThat(span(KEY, call("<=", TIME, LOW)).ends()).containsExactly(new KeySpan.Ends(null, LOW, false, false));
+        assertThat(span(KEY, call(">", LOW, TIME)).ends()).containsExactly(new KeySpan.Ends(null, LOW, true, false));
+        assertThat(span(KEY, call("<=", LOW, TIME)).ends()).containsExactly(new KeySpan.Ends(LOW, null, false, false));
+        assertThat(span(KEY, call("=", TIME, LOW)).ends()).containsExactly(new KeySpan.Ends(LOW, LOW, false, false));
         assertThat(span(KEY, call("between", TIME, LOW, HIGH)).ends())
-                .containsExactly(new KeySpan.Ends(LOW, HIGH, false));
+                .containsExactly(new KeySpan.Ends(LOW, HIGH, false, false));
+        assertThat(span(KEY, call("between_symmetric", TIME, LOW, HIGH)).ends())
+                .containsExactly(new KeySpan.Ends(LOW, HIGH, false, true));
     }
 
     /// A join with no condition, or whose right side is in no time order, asks for no span.
@@ -58,7 +59,7 @@ class KeySpanTest {
         final Plan right = new Plan.Source("r", List.of(), sides.subList(WIDTH, sides.size()));
         final Bound on = Bound.and(List.of(KEY, call(">", TIME, LOW)));
         assertThat(KeySpan.of(new Plan.Join(left, right, "inner", on, 0, sides)).ends())
-                .containsExactly(new KeySpan.Ends(LOW, null, true));
+                .containsExactly(new KeySpan.Ends(LOW, null, true, false));
         assertThat(KeySpan.of(new Plan.Join(left, right, "cross", null, 0, sides))).isNull();
         // an end on the left's last column, which stands just before the right's first
         final Bound onLast = Bound.and(List.of(KEY, call(">", HIGH, LOW)));
@@ -109,11 +110,37 @@ class KeySpanTest {
         }
     }
 
-    /// A type whose equal values hash apart, or whose NULL an equality reads as a value, is no key.
-    @ParameterizedTest
-    @EnumSource(value = CdbType.class, names = {"JSON", "BOOLEAN"})
-    void aTypeThatDoesNotHashAlikeIsNoKey(final CdbType type) {
-        assertThat(span(call(">", TIME, LOW), key(type, type))).isNull();
+    /// Each key has its own rule for NULL, in the order of the terms, and the first is the equality; the
+    /// timestamp itself is a key and no end when NULL would match it.
+    @Test
+    void eachKeySaysWhetherNullMatches() {
+        final Bound end = call(">", TIME, LOW);
+        final Bound same = call("not_distinct_from", new Bound.Column(4, CdbType.SYMBOL),
+                new Bound.Column(0, CdbType.VARCHAR));
+        assertThat(span(KEY, end).nullMatches()).containsExactly(false);
+        assertThat(span(same, end).nullMatches()).containsExactly(true);
+        assertThat(span(same, end).leftKeys()).containsExactly(0);
+        assertThat(span(same, end).rightKeys()).containsExactly(1);
+        assertThat(span(KEY, end, same).nullMatches()).containsExactly(false, true);
+        assertThat(span(same, end, KEY).nullMatches()).containsExactly(true, false);
+        assertThat(span(same, end, KEY).equality()).isSameAs(same);
+        final Bound instant = call("not_distinct_from", TIME, LOW);
+        assertThat(span(KEY, instant)).isNull();
+        assertThat(span(instant, end).rightKeys()).containsExactly(0);
+        assertThat(span(call("distinct_from", new Bound.Column(0, CdbType.LONG),
+                new Bound.Column(4, CdbType.LONG)), end)).isNull();
+    }
+
+    /// JSON, whose equal values hash apart, is no key.
+    @Test
+    void jsonIsNoKey() {
+        assertThat(span(call(">", TIME, LOW), key(CdbType.JSON, CdbType.JSON))).isNull();
+    }
+
+    /// A BOOLEAN is a key like the others.
+    @Test
+    void aBooleanIsAKey() {
+        assertThat(span(call(">", TIME, LOW), key(CdbType.BOOLEAN, CdbType.BOOLEAN))).isNotNull();
     }
 
     /// JSON beside text compares by value, whichever side it is on.

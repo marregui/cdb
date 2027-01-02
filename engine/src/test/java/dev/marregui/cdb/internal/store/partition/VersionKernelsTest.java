@@ -12,6 +12,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Random;
+import java.util.stream.IntStream;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Tag;
@@ -208,7 +209,7 @@ class VersionKernelsTest {
     }
 
     /// `refineText` over every row of a SYMBOL window keeps the rows the default keeps: the constant's key compared, a
-    /// constant absent from the dictionary keeping only NULLs under EQ and every row under NE; neither reads the
+    /// constant absent from the dictionary keeping nothing under EQ and every value under NE; neither reads the
     /// offsets it was handed.
     @Test
     void refineTextOnSymbolOverEveryRowEqualsTheDefault() throws IOException {
@@ -265,7 +266,7 @@ class VersionKernelsTest {
     }
 
     /// `refineText` over SYMBOL and VARCHAR columns keeps of a survivor set exactly what the default keeps of every row
-    /// of the window there: NULLs only under NE, a null or absent constant equal to no value.
+    /// of the window there: no NULL, a null or absent constant equal to no value.
     @Test
     @Tag(REFINE)
     void refineTextEqualsTheWholeWindowWithinTheSurvivors() throws IOException {
@@ -279,6 +280,36 @@ class VersionKernelsTest {
                                     "column=" + c + ' ' + op + " '" + constant + '\'');
                         }
                     }
+                }
+            }
+        }
+    }
+
+    /// `refineText` keeps the values that are the constant or are not it, and no NULL, of every row and of every second
+    /// one; of a column added after the partition it keeps nothing.
+    @Test
+    @Tag(REFINE)
+    void refineTextKeepsTheValuesTheComparisonHoldsForAndNoNull() throws IOException {
+        for (final int rows : ROWS) {
+            try (final Fixture f = fixture(rows, 0, false)) {
+                for (final int c : new int[] {S, V}) {
+                    final String[] values = c == S ? f.data.s : f.data.v;
+                    for (final String constant : List.of(WORDS[0], WORDS[1], "absent")) {
+                        for (final Compare op : List.of(Compare.EQ, Compare.NE)) {
+                            for (final int step : new int[] {1, 2}) {
+                                final int[] sel = IntStream.range(0, rows).filter(r -> r % step == 0).toArray();
+                                final int[] expected = Arrays.stream(sel).filter(r -> values[r] != null
+                                        && values[r].equals(constant) == (op == Compare.EQ)).toArray();
+                                final int[] offsets = Arrays.copyOf(sel, rows);
+                                final int kept = f.version.refineText(c, 0L, rows, offsets, sel.length, op, constant);
+                                assertThat(Arrays.copyOf(offsets, kept)).as("rows=%d column=%d %s '%s' step=%d", rows,
+                                        c, op, constant, step).containsExactly(expected);
+                            }
+                        }
+                    }
+                }
+                for (final int c : new int[] {LATE_S, LATE_V, BEYOND}) {
+                    assertThat(f.version.refineText(c, 0L, rows, every(rows), rows, Compare.NE, "a")).isZero();
                 }
             }
         }

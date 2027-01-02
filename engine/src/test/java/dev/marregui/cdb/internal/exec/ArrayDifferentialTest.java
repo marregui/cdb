@@ -28,6 +28,7 @@ import dev.marregui.cdb.internal.plan.Plan;
 import dev.marregui.cdb.internal.planner.Planner;
 import dev.marregui.cdb.internal.sql.Parser;
 import dev.marregui.cdb.internal.store.Store;
+import dev.marregui.cdb.internal.vector.Vector;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -68,7 +69,7 @@ class ArrayDifferentialTest {
             new Case("array_count(x)", r -> r.x == null ? null : (Object) values(r.x).count),
             new Case("array_count(k)", r -> r.k == null ? null : (Object) values(r.k).count),
             new Case("array_sum(x)", r -> r.x == null ? null : (Object) values(r.x).sum),
-            new Case("array_sum(k)", r -> r.k == null ? null : (Object) sum(r.k)),
+            new Case("array_sum(k / 1000000000)", r -> r.k == null ? null : (Object) sum(cut(r.k))),
             new Case("array_avg(x)", r -> r.x == null ? null : (Object) values(r.x).average()),
             new Case("array_avg(k)", r -> r.k == null ? null : (Object) values(r.k).average()),
             new Case("array_min(x)", r -> best(r.x, false)),
@@ -76,7 +77,7 @@ class ArrayDifferentialTest {
             new Case("array_min(k)", r -> best(r.k, false)),
             new Case("array_max(k)", r -> best(r.k, true)),
             new Case("array_cum_sum(x)", r -> running(r.x)),
-            new Case("array_cum_sum(k)", r -> running(r.k)),
+            new Case("array_cum_sum(k / 1000000000)", r -> running(cut(r.k))),
             new Case("array_position(x, x[2])", r -> position(r.x, r.x == null ? Double.NaN
                     : r.x.length < 2 ? Double.NaN : r.x[1])),
             new Case("array_position(x, 0.0)", r -> position(r.x, 0.0)),
@@ -84,15 +85,15 @@ class ArrayDifferentialTest {
             new Case("array_position(k, i)", r -> position(r.k, r.i)),
             new Case("array_position(k, 1)", r -> position(r.k, 1L)),
             new Case("dot_product(x, y)", r -> dot(r.x, r.y)),
-            new Case("dot_product(k, m)", r -> dot(r.k, r.m)),
+            new Case("dot_product(k / 1000000000, m)", r -> dot(cut(r.k), r.m)),
             new Case("dot_product(x, x)", r -> dot(r.x, r.x)),
             new Case("x + y", r -> each(r.x, r.y, Double::sum)),
             new Case("x - y", r -> each(r.x, r.y, (a, b) -> a - b)),
             new Case("x * y", r -> each(r.x, r.y, (a, b) -> a * b)),
             new Case("x / y", r -> each(r.x, r.y, ArrayDifferentialTest::divided)),
-            new Case("k + m", r -> each(r.k, r.m, Long::sum)),
-            new Case("k - m", r -> each(r.k, r.m, (a, b) -> a - b)),
-            new Case("k * m", r -> each(r.k, r.m, (a, b) -> a * b)),
+            new Case("k / 1000000000 + m", r -> each(cut(r.k), r.m, Long::sum)),
+            new Case("k / 1000000000 - m", r -> each(cut(r.k), r.m, (a, b) -> a - b)),
+            new Case("k / 1000000000 * m", r -> each(cut(r.k), r.m, (a, b) -> a * b)),
             new Case("k / m", r -> each(r.k, r.m, ArrayDifferentialTest::divided)),
             new Case("k + m::DOUBLE[]", r -> each(reals(r.k), reals(r.m), Double::sum)),
             new Case("k * (m + 0.5)", r -> each(reals(r.k), each(reals(r.m), 0.5, Double::sum), (a, b) -> a * b)),
@@ -101,16 +102,17 @@ class ArrayDifferentialTest {
             new Case("q - x", r -> each(r.x, r.q, (a, b) -> b - a)),
             new Case("q / x", r -> each(r.x, r.q, (a, b) -> divided(b, a))),
             new Case("x * i", r -> each(r.x, real(r.i), (a, b) -> a * b)),
-            new Case("k + i", r -> each(r.k, r.i, Long::sum)),
-            new Case("k * i", r -> each(r.k, r.i, (a, b) -> a * b)),
-            new Case("i - k", r -> each(r.k, r.i, (a, b) -> b - a)),
+            new Case("m + i % 1000", r -> each(r.m, rest(r.i), Long::sum)),
+            new Case("m * (i % 1000)", r -> each(r.m, rest(r.i), (a, b) -> a * b)),
+            new Case("i % 1000 - m", r -> each(r.m, rest(r.i), (a, b) -> b - a)),
             new Case("i / k", r -> each(r.k, r.i, (a, b) -> divided(b, a))),
             new Case("k * q", r -> each(reals(r.k), r.q, (a, b) -> a * b)),
-            new Case("x = y", r -> same(r.x, r.y)),
-            new Case("x <> y", r -> !same(r.x, r.y)),
-            new Case("k = m", r -> same(reals(r.k), reals(r.m)) && Arrays.equals(r.k, r.m)),
-            new Case("k = k::DOUBLE[]", _ -> true),
-            new Case("x = x[1:]", _ -> true),
+            new Case("x = y", r -> equal(r.x, r.y)),
+            new Case("x <> y", r -> r.x == null || r.y == null ? null : !same(r.x, r.y)),
+            new Case("x IS DISTINCT FROM y", r -> !same(r.x, r.y)),
+            new Case("k = m", r -> r.k == null || r.m == null ? null : (Object) Arrays.equals(r.k, r.m)),
+            new Case("k = k::DOUBLE[]", r -> r.k == null ? null : true),
+            new Case("x = x[1:]", r -> equal(r.x, r.x)),
             new Case("x IS NULL", r -> r.x == null),
             new Case("k IS NOT NULL", r -> r.k != null),
             new Case("coalesce(x, y)", r -> r.x == null ? r.y : r.x),
@@ -190,8 +192,8 @@ class ArrayDifferentialTest {
             check("SELECT n FROM a WHERE (" + c.sql + ") IS NOT NULL",
                     numbers(r -> !"null".equals(text(c.model.apply(r)))));
         }
-        check("SELECT n FROM a WHERE x = y", numbers(r -> same(r.x, r.y)));
-        check("SELECT n FROM a WHERE x <> z", numbers(r -> !same(r.x, r.z)));
+        check("SELECT n FROM a WHERE x = y", numbers(r -> r.x != null && same(r.x, r.y)));
+        check("SELECT n FROM a WHERE x <> z", numbers(r -> r.x != null && r.z != null && !same(r.x, r.z)));
         check("SELECT n FROM a WHERE k = ARRAY[1]", numbers(r -> r.k != null && r.k.length == 1 && r.k[0] == 1));
         check("SELECT n FROM a WHERE x IS NULL AND k IS NOT NULL", numbers(r -> r.x == null && r.k != null));
         check("SELECT n FROM a WHERE m[1] > 3 OR z[2] < 0", numbers(r -> r.m != null && r.m.length > 0 && r.m[0] > 3
@@ -250,7 +252,8 @@ class ArrayDifferentialTest {
     private static String cell(final ParallelRows.Answer answer, final int c, final int r) {
         final CdbType type = answer.fields().get(c).type();
         return switch (type) {
-            case BOOLEAN -> String.valueOf(answer.bits()[c][r] == 1);
+            case BOOLEAN -> answer.bits()[c][r] == Vector.NULL_BOOLEAN ? "null"
+                    : String.valueOf(answer.bits()[c][r] == 1);
             case DOUBLE -> text(Double.longBitsToDouble(answer.bits()[c][r]));
             case LONG, TIMESTAMP, TIMESTAMP_NS -> text(answer.bits()[c][r]);
             case SYMBOL, VARCHAR, JSON, UUID, DOUBLE_ARRAY, LONG_ARRAY, BINARY -> String.valueOf(answer.texts()[c][r]);
@@ -310,10 +313,19 @@ class ArrayDifferentialTest {
         return a == null ? null : Arrays.stream(a).mapToDouble(ArrayDifferentialTest::real).toArray();
     }
 
-    // "a cast to LONG cuts the fraction, and a number a LONG cannot hold is NULL"
+    // small enough that no sum and no product of a row's values leaves the range of a LONG, which is an error
+    private static long[] cut(final long[] a) {
+        return each(a, 1_000_000_000L, ArrayDifferentialTest::divided);
+    }
+
+    private static long rest(final long value) {
+        return value == NULL_LONG ? NULL_LONG : value % 1_000;
+    }
+
+    // "a cast to LONG gives the nearest whole number, a tie the even one, and one a LONG cannot hold is NULL"
     private static long[] wholes(final double[] a) {
         return a == null ? null : Arrays.stream(a).mapToLong(e -> Double.isNaN(e) || e >= 0x1p63 || e < -0x1p63
-                ? NULL_LONG : (long) e).toArray();
+                ? NULL_LONG : (long) Math.rint(e)).toArray();
     }
 
     private static double[] finite(final double[] a) {
@@ -326,6 +338,10 @@ class ArrayDifferentialTest {
 
     private static Object element(final long[] a, final long index) {
         return a == null || index < 1 || index > a.length ? null : (Object) a[(int) index - 1];
+    }
+
+    private static Object equal(final double[] a, final double[] b) {
+        return a == null || b == null ? null : (Object) same(a, b);
     }
 
     private static Object slice(final double[] a, final long low, final long high) {

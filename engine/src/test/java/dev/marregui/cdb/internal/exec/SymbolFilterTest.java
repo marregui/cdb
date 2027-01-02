@@ -59,7 +59,8 @@ class SymbolFilterTest {
                 assertThat(rows(cdb.run("select count(), sum(n) from t where s = '" + values[v] + "'")))
                         .as(values[v]).containsExactly(counts[v] + "|" + sums[v]);
                 assertThat(rows(cdb.run("select count() from t where s != '" + values[v] + "'")))
-                        .as("not %s", values[v]).containsExactly(String.valueOf(ROWS - counts[v]));
+                        .as("not %s, and not NULL", values[v])
+                        .containsExactly(String.valueOf(ROWS - counts[v] - counts[values.length - 1]));
             }
             assertThat(rows(cdb.run("select count() from t where s = 'absent'"))).containsExactly("0");
         }

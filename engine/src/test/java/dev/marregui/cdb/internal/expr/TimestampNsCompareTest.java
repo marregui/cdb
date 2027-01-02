@@ -135,8 +135,7 @@ class TimestampNsCompareTest {
                     """);
             checkRow(result, 0, true, false, false, true, false, true, true, true, true, false, false, true);
             checkRow(result, 1, false, true, false, false, true, true, true, false, true, true, true, true);
-            assertThat(result.getBoolean(2, 0)).isTrue();
-            assertThat(result.getBoolean(2, 1)).isFalse();
+            checkNull(result, 2, 0, 12);
         }
     }
 
@@ -150,15 +149,15 @@ class TimestampNsCompareTest {
             for (final String rhs : List.of("u", "'1969-12-31T23:59:59.999999Z'",
                     "'1969-12-31T23:59:59.999999000Z'", "-1000", "now()")) {
                 final boolean clock = "now()".equals(rhs);
-                final boolean nullable = "u".equals(rhs);
-                final String columns = "n BETWEEN %s AND %s, n IN (%s, NULL)".formatted(rhs, rhs, rhs);
+                final String columns = "n BETWEEN %s AND %s, n IN (%s, NULL) IS NULL".formatted(rhs, rhs, rhs);
                 final String expressions = String.join(", ", operators.stream().map(op -> "n " + op + ' ' + rhs)
                         .toList());
                 final CdbResult result = cdb.run("SELECT " + expressions + ", " + columns + " FROM instants");
-                checkRow(result, 0, false, true, true, true, false, false, false, false);
-                checkRow(result, 1, !clock, clock, clock, true, false, !clock, !clock, !clock);
-                checkRow(result, 2, false, true, clock, clock, !clock, !clock, false, false);
-                checkRow(result, 3, nullable, !nullable, false, nullable, false, nullable, false, true);
+                checkRow(result, 0, false, true, true, true, false, false, false, true);
+                checkRow(result, 1, !clock, clock, clock, true, false, !clock, !clock, clock);
+                checkRow(result, 2, false, true, clock, clock, !clock, !clock, false, true);
+                checkNull(result, 3, 0, 7);
+                assertThat(result.getBoolean(3, 7)).isTrue();
             }
             final CdbResult intervals = cdb.run("""
                     SELECT n IN '1969-12-31T23:59:59.999999Z', n IN '1969-12-31T23:59:59.999999000Z'
@@ -167,7 +166,7 @@ class TimestampNsCompareTest {
             checkRow(intervals, 0, false, false);
             checkRow(intervals, 1, true, true);
             checkRow(intervals, 2, true, false);
-            checkRow(intervals, 3, false, false);
+            checkNull(intervals, 3, 0, 2);
         }
     }
 
@@ -199,21 +198,23 @@ class TimestampNsCompareTest {
     void subtractsMixedPrecisionWithoutClampingAnOperand() {
         try (final Cdb cdb = Cdb.open(root)) {
             final CdbResult result = cdb.run("""
-                    SELECT 9223372036854776::TIMESTAMP - 1::TIMESTAMP_NS,
-                           9223372036854776::TIMESTAMP - 9223372036854775807::TIMESTAMP_NS,
+                    SELECT 9223372036854776::TIMESTAMP - 9223372036854775807::TIMESTAMP_NS,
                            9223372036854775807::TIMESTAMP_NS - 9223372036854776::TIMESTAMP,
                            (-9223372036854776)::TIMESTAMP - (-9223372036854775807)::TIMESTAMP_NS,
                            (-9223372036854775807)::TIMESTAMP_NS - (-9223372036854776)::TIMESTAMP,
                            9223372036854776::TIMESTAMP - 193::TIMESTAMP_NS,
                            193::TIMESTAMP_NS - 9223372036854776::TIMESTAMP,
-                           192::TIMESTAMP_NS - 9223372036854776::TIMESTAMP,
                            0::TIMESTAMP - NULL::TIMESTAMP_NS,
                            NULL::TIMESTAMP - 0::TIMESTAMP_NS
                     """);
-            final long[] values = {Vector.NULL_LONG, 193, -193, -193, 193, Long.MAX_VALUE, -Long.MAX_VALUE,
-                Vector.NULL_LONG, Vector.NULL_LONG, Vector.NULL_LONG};
+            final long[] values = {193, -193, -193, 193, Long.MAX_VALUE, -Long.MAX_VALUE, Vector.NULL_LONG,
+                Vector.NULL_LONG};
             for (int c = 0; c < values.length; c++) {
                 assertThat(result.getLong(0, c)).as("column %s", c).isEqualTo(values[c]);
+            }
+            for (final String difference : List.of("9223372036854776::TIMESTAMP - 1::TIMESTAMP_NS",
+                    "192::TIMESTAMP_NS - 9223372036854776::TIMESTAMP")) {
+                assertOutOfRange(cdb, "SELECT " + difference);
             }
         }
     }
@@ -235,22 +236,19 @@ class TimestampNsCompareTest {
         }
     }
 
-    /// Unrepresentable timestamp values and durations become NULL in SELECT and UPDATE.
+    /// Unrepresentable timestamp values and durations fail a SELECT and an UPDATE, which changes nothing.
     @Test
-    void overflowingNanosecondArithmeticReturnsNull() {
+    void overflowingNanosecondArithmeticFails() {
         try (final Cdb cdb = Cdb.open(root)) {
-            final CdbResult row = cdb.run("""
-                    SELECT 9223372036854775807::TIMESTAMP_NS + 2,
-                           (-9223372036854775807)::TIMESTAMP_NS - 2,
-                           9223372036854775807::TIMESTAMP_NS - (-9223372036854775807)::TIMESTAMP_NS
-                    """);
-            for (int i = 0; i < row.columnCount(); i++) {
-                assertThat(row.isNull(0, i)).as("column %s", i).isTrue();
+            for (final String value : List.of("9223372036854775807::TIMESTAMP_NS + 2",
+                    "(-9223372036854775807)::TIMESTAMP_NS - 2",
+                    "9223372036854775807::TIMESTAMP_NS - (-9223372036854775807)::TIMESTAMP_NS")) {
+                assertOutOfRange(cdb, "SELECT " + value);
             }
             cdb.run("CREATE TABLE a (v TIMESTAMP_NS)");
             cdb.run("INSERT INTO a VALUES (9223372036854775807)");
-            cdb.run("UPDATE a SET v = v + 2");
-            assertThat(cdb.run("SELECT v FROM a").isNull(0, 0)).isTrue();
+            assertOutOfRange(cdb, "UPDATE a SET v = v + 2");
+            assertThat(cdb.run("SELECT v FROM a").getLong(0, 0)).isEqualTo(Long.MAX_VALUE);
         }
     }
 
@@ -273,7 +271,7 @@ class TimestampNsCompareTest {
             cdb.run("INSERT INTO a VALUES (0)");
             assertThatThrownBy(() -> cdb.run(
                     "ALTER TABLE a DROP PARTITION WHERE ts >= 9223372036854775807::TIMESTAMP_NS + 2"))
-                    .isInstanceOf(CdbException.class).hasMessageContaining("time range");
+                    .isInstanceOfSatisfying(CdbException.class, e -> assertThat(e.isTimeOutOfRange()).isTrue());
             assertThat(cdb.run("SELECT ts FROM a").rowCount()).isOne();
         }
     }
@@ -314,7 +312,7 @@ class TimestampNsCompareTest {
             }
             final CdbResult nullable = cdb.run("SELECT ts = u, ts != u, ts < u, ts <= u, ts > u, ts >= u"
                     + " FROM a WHERE id = 3");
-            checkRow(nullable, 0, false, true, false, false, false, false);
+            checkNull(nullable, 0, 0, 6);
         }
     }
 
@@ -337,9 +335,20 @@ class TimestampNsCompareTest {
         }
     }
 
+    private static void checkNull(final CdbResult result, final int row, final int from, final int to) {
+        for (int c = from; c < to; c++) {
+            assertThat(result.isNull(row, c)).as("row %s column %s", row, c).isTrue();
+        }
+    }
+
     private static void checkRow(final CdbResult result, final int row, final boolean... expected) {
         for (int c = 0; c < expected.length; c++) {
             assertThat(result.getBoolean(row, c)).as("row %s column %s", row, c).isEqualTo(expected[c]);
         }
+    }
+
+    private static void assertOutOfRange(final Cdb cdb, final String sql) {
+        assertThatThrownBy(() -> cdb.run(sql)).as(sql).isInstanceOf(CdbException.class)
+                .hasMessageStartingWith("value out of range for ");
     }
 }

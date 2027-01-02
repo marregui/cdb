@@ -14,6 +14,7 @@ import dev.marregui.cdb.internal.store.schema.ColumnDef;
 import dev.marregui.cdb.internal.store.schema.Compare;
 import dev.marregui.cdb.internal.store.schema.PartitionBy;
 import dev.marregui.cdb.internal.store.schema.TableDef;
+import dev.marregui.cdb.internal.vector.Field;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -72,6 +73,11 @@ class ScanTermsTest {
         return find(plan("SELECT * FROM t WHERE " + where, true), Plan.Scan.class).terms();
     }
 
+    private static List<Plan.ScanTerm> termsOf(final String function, final Bound... args) {
+        return ScanTerms.of(new Bound.Call(function, List.of(args), CdbType.BOOLEAN),
+                Planner.scan(TABLES.get("t")).fields(), 0, NOW);
+    }
+
     private static Plan filtered(final String function, final Bound... args) {
         return Pushdown.filter(Planner.of(TABLES::get, NOW, true), Planner.scan(TABLES.get("t")),
                 new Bound.Call(function, List.of(args), CdbType.BOOLEAN), 0);
@@ -107,14 +113,25 @@ class ScanTermsTest {
                 textTerm(3, Compare.EQ, "a"), textTerm(4, Compare.NE, "q"), longTerm(6, Compare.GE, AT));
     }
 
-    /// A constant on the left flips the operator; BETWEEN is two terms from the smaller bound to the larger.
+    /// A constant on the left flips the operator; BETWEEN is two terms, its bounds as written, so that
+    /// reversed ones keep no value; SYMMETRIC puts them in order.
     @Test
     void constantsOnTheLeftAndBetween() {
         assertThat(terms("5 < x AND 2.5 >= d")).containsExactly(longTerm(1, Compare.GT, 5),
                 doubleTerm(Compare.LE, 2.5));
-        assertThat(terms("x BETWEEN 9 AND 3")).containsExactly(longTerm(1, Compare.GE, 3), longTerm(1, Compare.LE, 9));
-        assertThat(terms("d BETWEEN 1.5 AND -1.5")).containsExactly(doubleTerm(Compare.GE, -1.5),
-                doubleTerm(Compare.LE, 1.5));
+        assertThat(terms("x BETWEEN 9 AND 3")).containsExactly(longTerm(1, Compare.GE, 9), longTerm(1, Compare.LE, 3));
+        assertThat(terms("d BETWEEN 1.5 AND -1.5")).containsExactly(doubleTerm(Compare.GE, 1.5),
+                doubleTerm(Compare.LE, -1.5));
+        final Bound x = new Bound.Column(1, CdbType.LONG);
+        final Bound d = new Bound.Column(2, CdbType.DOUBLE);
+        for (final long[] bounds : new long[][] {{9L, 3L}, {3L, 9L}}) {
+            final Bound low = new Bound.Constant(bounds[0], CdbType.LONG);
+            final Bound high = new Bound.Constant(bounds[1], CdbType.LONG);
+            assertThat(termsOf("between_symmetric", x, low, high))
+                    .containsExactly(longTerm(1, Compare.GE, 3), longTerm(1, Compare.LE, 9));
+            assertThat(termsOf("between_symmetric", d, low, high))
+                    .containsExactly(doubleTerm(Compare.GE, 3.0), doubleTerm(Compare.LE, 9.0));
+        }
     }
 
     /// Constants are coerced as the comparison coerces them: an integer against DOUBLE is that double, `now()` and an
@@ -142,17 +159,51 @@ class ScanTermsTest {
                 .containsExactly(longTerm(0, Compare.NE, AT), longTerm(1, Compare.LT, 9));
     }
 
-    /// BETWEEN on the designated timestamp bounds the scan from the smaller bound to just after the larger, reversed
-    /// bounds too.
+    /// IS DISTINCT FROM and its negation keep or drop a NULL by themselves, which no scan term does: they give none, on
+    /// any type, and do not count as the exact text comparison that lets the filter go.
     @Test
-    void betweenOnTheTimestampBoundsTheRangeEitherWay() {
-        final long day = Times.parse("2026-11-15T00:00:00", 0);
-        for (final String where : List.of("ts BETWEEN '2026-11-14T00:00:00.000000Z' AND '2026-11-15T00:00:00.000000Z'",
-                "ts BETWEEN '2026-11-15T00:00:00.000000Z' AND '2026-11-14T00:00:00.000000Z'")) {
-            final Plan.Scan scan = find(plan("SELECT * FROM t WHERE " + where, true), Plan.Scan.class);
-            assertThat(scan.fromColumnUnit()).as(where).isEqualTo(AT);
-            assertThat(scan.toColumnUnit()).as(where).isEqualTo(day + 1);
+    void distinctFromGivesNoTerm() {
+        final Map<Integer, Object> values = Map.of(0, AT, 1, 5L, 2, 1.5, 3, "a", 4, "q", 6, AT);
+        final List<Field> fields = Planner.scan(TABLES.get("t")).fields();
+        for (final String function : List.of("distinct_from", "not_distinct_from")) {
+            values.forEach((column, value) -> {
+                final CdbType type = fields.get(column).type();
+                final Bound[] args = {new Bound.Column(column, type), new Bound.Constant(value, type)};
+                assertThat(termsOf(function, args)).as("%s %s", function, type).isEmpty();
+                final Bound term = new Bound.Call(function, List.of(args), CdbType.BOOLEAN);
+                assertThat(ScanTerms.comparison(term, fields)).as("%s %s", function, type).isSameAs(term);
+                assertThat(ScanTerms.exact(term, fields)).as("%s %s", function, type).isFalse();
+                assertThat(ScanTerms.textRanges(List.of(term), fields)).as("%s %s", function, type).isEmpty();
+            });
         }
+    }
+
+    /// BETWEEN over a computed value gives no term, as the scan compares stored values only.
+    @Test
+    void betweenOverAComputedValueGivesNoTerm() {
+        final Bound one = new Bound.Constant(1L, CdbType.LONG);
+        final Bound next = new Bound.Call("+", List.of(new Bound.Column(1, CdbType.LONG), one), CdbType.LONG);
+        for (final String function : List.of("between", "between_symmetric")) {
+            assertThat(termsOf(function, next, one, new Bound.Constant(9L, CdbType.LONG))).as(function).isEmpty();
+        }
+    }
+
+    /// BETWEEN on the designated timestamp bounds the scan from its first bound to just after its second; reversed
+    /// bounds leave it no row. The scan alone answers both.
+    @Test
+    void betweenOnTheTimestampBoundsTheRange() {
+        final long day = Times.parse("2026-11-15T00:00:00", 0);
+        final Bound ts = new Bound.Column(0, CdbType.TIMESTAMP);
+        final Bound low = new Bound.Constant(AT, CdbType.TIMESTAMP);
+        final Bound high = new Bound.Constant(day, CdbType.TIMESTAMP);
+        assertThat(filtered("between", ts, low, high)).isInstanceOfSatisfying(Plan.Scan.class, scan -> {
+            assertThat(scan.fromColumnUnit()).isEqualTo(AT);
+            assertThat(scan.toColumnUnit()).isEqualTo(day + 1);
+        });
+        assertThat(filtered("between", ts, high, low)).isInstanceOfSatisfying(Plan.Scan.class, scan -> {
+            assertThat(scan.fromColumnUnit()).isZero();
+            assertThat(scan.toColumnUnit()).isZero();
+        });
     }
 
     /// A filter made only of text `=` and `!=` terms is planned as the scan alone, as the text terms are exact; a

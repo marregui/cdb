@@ -106,9 +106,8 @@ class SqlTimeLoopsTest {
         }
     }
 
-    /// Calculations, tests and functions over a missing value, row by row: "a calculation with NULL gives NULL", "a
-    /// test is always true or false", "NULL equals NULL", "`||` reads NULL as an empty text", "division by
-    /// zero gives NULL".
+    /// Calculations, tests and functions over a missing value, row by row: each gives NULL, but for the tests of NULL
+    /// itself, `coalesce`, and a `CASE`, which takes no branch for it; division by zero gives NULL.
     @Test
     void missingValuesFollowTheRulesOfNull() {
         final TwoSeedRandom random = random("missingValuesFollowTheRulesOfNull");
@@ -122,10 +121,10 @@ class SqlTimeLoopsTest {
                     final String v = (String) row.get(V);
                     expected.add(Arrays.asList(
                             l == null ? null : l + 1, l == null ? null : -l, null, d == null ? null : d * 2,
-                            l != null && l > 2, l == null || l <= 2, l == null || l != 2, l == null, l == null,
-                            l != null, l == null ? 7L : l, v == null ? -1L : (long) v.length(),
-                            "a" + (v == null ? "" : v) + 'b', v == null || v.isEmpty() ? "none" : v,
-                            row.get(B), l == null || l == 1 ? 1L : 0L));
+                            l == null ? null : l > 2, l == null ? null : l <= 2, l == null ? null : l != 2, null,
+                            l == null, l != null, l == null ? 7L : l, v == null ? null : (long) v.length(),
+                            v == null ? null : 'a' + v + 'b', v == null || v.isEmpty() ? "none" : v,
+                            row.get(B), l != null && l == 1 ? 1L : 0L));
                 }
                 check(tables, "SELECT l + 1, -l, l / 0, d * 2, l > 2, NOT (l > 2), l != 2, l = NULL, l IS NULL,"
                         + " l IS NOT NULL, coalesce(l, 7), length(v), 'a' || v || 'b', CASE WHEN v IS NULL OR v = ''"

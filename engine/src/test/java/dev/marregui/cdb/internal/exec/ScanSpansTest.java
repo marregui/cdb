@@ -130,7 +130,7 @@ class ScanSpansTest {
             "ts < @01:00 OR ts > @03:00 AND s = 'a'",
             "ts < @01:00 OR ts != @03:00",
             "ts < @01:00 OR ts > NULL",
-            "ts < @01:00 OR ts > dateadd('y', 300000, now())"
+            "ts < @01:00 OR ts > dateadd('d', n, now())"
     })
     void anOrThatIsNotAllTimeHasNoSpans(final String condition) {
         for (final String table : TABLES) {
@@ -159,7 +159,7 @@ class ScanSpansTest {
             "ts BETWEEN @01:10 AND @01:19 OR ts BETWEEN @01:30 AND @01:39 | 2",
             "ts = @05:00 OR ts BETWEEN @01:50 AND @03:10 OR ts = @00:00 | 3",
             // reversed and empty
-            "ts BETWEEN @01:30 AND @01:10 OR ts = @03:00 | 2",
+            "ts BETWEEN @01:30 AND @01:10 OR ts = @03:00 | 0",
             "ts > @02:00 AND ts < @01:00 OR ts = @03:00 | 0",
             "ts > @02:00 AND ts < @01:00 OR ts > @04:00 AND ts < @03:00 | 0",
             // unbounded, and with no row in a span

@@ -19,9 +19,10 @@ import dev.marregui.cdb.internal.vector.Cursor;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-/// A join on one `=` between an expression of each side finds its pairs by hash, and answers what testing every pair
-/// answers: the same rows in the same order, NULL keys matching NULL and `-0.0` matching `0.0`. Random values from two
-/// seeds printed per run; replay with `-Dcdb.joinkey.seed0=<n> -Dcdb.joinkey.seed1=<n>`.
+/// A join on one `=` or `not_distinct_from` between an expression of each side finds its pairs by hash, and answers
+/// what testing every pair answers: the same rows in the same order, a NULL key matching nothing or NULL as the
+/// operator says, and `-0.0` matching `0.0`. Random values from two seeds printed per run; replay with
+/// `-Dcdb.joinkey.seed0=<n> -Dcdb.joinkey.seed1=<n>`.
 class JoinComputedKeyTest {
 
     /// 2026-11-16T12:00:00Z.
@@ -82,7 +83,7 @@ class JoinComputedKeyTest {
     }
 
     /// Keys computed on the left, on the right and on both, of every type a key can have, either way round, inner and
-    /// left, over a table and over the output of another join, serially and on a pool.
+    /// left, over a table and over the output of another join, NULL matching nothing and NULL, serially and on a pool.
     @Test
     void answersWhatTestingEveryPairAnswers() {
         for (final String on : List.of(
@@ -116,12 +117,28 @@ class JoinComputedKeyTest {
         final String where = " WHERE l.i % " + SAMPLE + " = 0";
         final String select = "SELECT l.i, r.i, r.x FROM " + left + " l " + kind + " r ON ";
         final Plan loop = ParallelRows.plan(store, select + "(" + on + ")" + NEVER + where, NOW);
-        assertThat(JoinCursor.byHash(join(loop))).as(on).isFalse();
         final String sql = select + on + where;
         final Plan plan = ParallelRows.plan(store, sql, NOW);
-        assertThat(JoinCursor.byHash(join(plan))).as(on).isTrue();
-        final ParallelRows.Answer want = ParallelRows.drain(Executor.open(loop, store, NOW));
-        assertThat(want.rows()).as(sql).isGreaterThanOrEqualTo(atLeast);
+        final int rows = checkPlan(sql, plan, loop);
+        assertThat(rows).as(sql).isGreaterThanOrEqualTo(atLeast);
+        final int rowsWithNull = checkPlan(sql + ", NULL matching", JoinTerms.nullMatching(plan),
+                JoinTerms.nullMatching(loop));
+        if (on.contains(".ts")) {
+            assertThat(rowsWithNull).as(sql).isEqualTo(rows);
+        } else if ("l".equals(left)) {
+            assertThat(rowsWithNull).as(sql).isGreaterThan(rows);
+        } else {
+            // the few rows of the other join may have no NULL key
+            assertThat(rowsWithNull).as(sql).isGreaterThanOrEqualTo(rows);
+        }
+    }
+
+    /// The rows of `plan`, a join by hash, which are those of `loop`, a join over every pair.
+    private static int checkPlan(final String sql, final Plan plan, final Plan loop) {
+        final Plan pairs = JoinTerms.spelledOut(loop);
+        assertThat(JoinCursor.byHash(join(pairs))).as(sql).isFalse();
+        assertThat(JoinCursor.byHash(join(plan))).as(sql).isTrue();
+        final ParallelRows.Answer want = ParallelRows.drain(Executor.open(pairs, store, NOW));
         assertThat(ParallelRows.drain(SerialPlans.open(plan, store, NOW)).differenceFrom(want, false)).as(sql).isNull();
         for (final int threads : POOLS) {
             try (final QueryPool pool = QueryPool.of(threads)) {
@@ -130,6 +147,7 @@ class JoinComputedKeyTest {
                         .isNull();
             }
         }
+        return want.rows();
     }
 
     /// The topmost join of `plan`.

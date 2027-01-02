@@ -1,5 +1,6 @@
-# Two jobs, every night. power-cut: the full suite, more images of the simulated disk than ci.yml checks. soak: a short
-# run of tools/soak on the commit's jar. Both take a new seed each time, the run's id, written to the run's summary
+# Three jobs, every night. power-cut: the full suite, more images of the simulated disk than ci.yml checks. soak: a short
+# run of tools/soak on the commit's jar. postgres: the answers cdb's tests are compared with, asked of PostgreSQL again,
+# and 4,000 random statements, asked of both. They take a new seed each time, the run's id, written to the run's summary
 # before the work starts. To replay one, start this workflow by hand with it, or run the command the summary shows.
 name: nightly
 on:
@@ -80,3 +81,43 @@ jobs:
         with:
           name: soak-results
           path: build/soak/run.*
+  postgres:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      POSTGRES_SEED: ${{ inputs.seed || github.run_id }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Record the seed
+        run: |
+          [[ "$POSTGRES_SEED" =~ ^-?[0-9]+$ ]] || { echo "The seed must be a whole number."; exit 1; }
+          {
+            echo "PostgreSQL seed \`$POSTGRES_SEED\` on \`$GITHUB_SHA\`. To replay it:"
+            echo
+            echo '```sh'
+            echo "python3 -I tools/postgres/answers.py random --seed $POSTGRES_SEED --count 4000 --out build/random.tsv"
+            echo "CDB_POSTGRES_ANSWERS=\$PWD/build/random.tsv ./gradlew :engine:test --tests '*PostgresAnswersTest' --rerun"
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 25
+      - uses: gradle/actions/setup-gradle@v4
+      - run: python -I tools/postgres/answers.py check
+      # a stored answer that changed does not keep the random statements from being asked
+      - name: Ask random statements
+        if: ${{ !cancelled() }}
+        run: |
+          python -I tools/postgres/answers.py random --seed "$POSTGRES_SEED" --count 4000 --out build/random.tsv
+          CDB_POSTGRES_ANSWERS="$PWD/build/random.tsv" ./gradlew :engine:test --tests '*PostgresAnswersTest' --rerun
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: postgres-results
+          path: |
+            build/random.tsv
+            engine/build/test-results/test

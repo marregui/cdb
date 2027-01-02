@@ -44,12 +44,13 @@ class JoinPushdownErrorTest {
         }
     }
 
-    /// The bad row is a joined row, and the term that reads both sides runs on it: the query fails.
+    /// The bad row is a joined row, and the term that reads both sides fails it, unless a term before it drops it.
     @Test
     void crossSideTermStillFailsOnAJoinedRow() {
         try (final Store store = store(root)) {
-            assertThatThrownBy(() -> count(store, "SELECT * FROM e2 CROSS JOIN e1 WHERE fx > 0 AND fv > ets"))
+            assertThatThrownBy(() -> count(store, "SELECT * FROM e2 CROSS JOIN e1 WHERE fx < 1 AND fv > ets"))
                     .isInstanceOf(CdbException.class);
+            assertThat(count(store, "SELECT * FROM e2 CROSS JOIN e1 WHERE fx > 0 AND fv > ets")).isZero();
         }
     }
 

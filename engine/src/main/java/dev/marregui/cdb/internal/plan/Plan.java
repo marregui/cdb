@@ -25,8 +25,18 @@ public sealed interface Plan {
 
     List<Field> fields();
 
-    /** A sort key gives the input column and direction. NULLs sort first in ascending order. */
-    record SortKey(int column, boolean descending) {
+    /** A sort key gives the input column, its direction and where its NULLs go, before or after every value. */
+    record SortKey(int column, boolean descending, boolean nullsFirst) {
+
+        /** A key whose NULLs take their place as the largest value: last ascending, first descending. */
+        public SortKey(final int column, final boolean descending) {
+            this(column, descending, descending);
+        }
+
+        /** True when a NULL is larger than every value in the ascending order that {@code descending} reverses. */
+        public boolean nullsLargest() {
+            return descending == nullsFirst;
+        }
     }
 
     /**

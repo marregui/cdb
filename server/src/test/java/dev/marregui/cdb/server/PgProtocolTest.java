@@ -266,7 +266,7 @@ class PgProtocolTest {
             client.sync();
             assertThat(client.untilReady()).containsExactly('1', '2', 'T', 'D', 'C', 'Z');
             assertThat(client.columnOids()).containsExactly(PgTypes.BOOL);
-            assertThat(client.rows).containsExactly("f");
+            assertThat(client.rows).hasSize(1).containsOnlyNulls();
 
             client.parse("select x + (null), count() from (select 42 as x) group by x + $1", PgTypes.INT8);
             client.bind(null);
@@ -278,7 +278,8 @@ class PgProtocolTest {
         }
     }
 
-    /// Describing a prepared time filter never evaluates its timestamp bounds using a placeholder value.
+    /// Describing a prepared time filter never evaluates its timestamp bounds using a placeholder value: the bound is
+    /// in the last year a TIMESTAMP holds, one year later it is out of range.
     @Test
     void describesUnboundNumericCastWithoutPruning() throws IOException {
         cdb.run("create table readings (ts timestamp) timestamp(ts) partition by day");
@@ -287,7 +288,7 @@ class PgProtocolTest {
             client.startup();
             client.parse("""
                     select ts from readings
-                    where ts >= dateadd('y', 999998030, ($1)::timestamp_ns::timestamp)
+                    where ts >= dateadd('y', 292278, ($1)::timestamp_ns::timestamp)
                     """, PgTypes.INT8);
             client.describe('S', "prepared");
             client.sync();
@@ -686,8 +687,8 @@ class PgProtocolTest {
 
     /// Wherever an expression takes a BINARY, a parameter without a type is its own bytes.
     @ParameterizedTest
-    @ValueSource(strings = {"b || $1", "coalesce(NULL::BINARY, $1)", "CASE WHEN ts IS NULL THEN b ELSE $1 END",
-            "concat($1, b)", "CASE ts WHEN NULL THEN b ELSE $1 END",
+    @ValueSource(strings = {"coalesce(b, decode('', 'hex')) || $1", "coalesce(NULL::BINARY, $1)",
+            "CASE WHEN ts IS NULL THEN b ELSE $1 END", "concat($1, b)", "CASE ts WHEN NULL THEN b ELSE $1 END",
             "lag(b, 1, $1) OVER (ORDER BY ts)", "CAST($1 AS BINARY)"})
     void anUntypedParameterIsBytesInAnExpression(final String expression) throws IOException {
         cdb.run("CREATE TABLE raw (ts TIMESTAMP, b BINARY) TIMESTAMP(ts) PARTITION BY DAY");

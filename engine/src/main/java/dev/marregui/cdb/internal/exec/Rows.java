@@ -5,6 +5,7 @@ import java.util.List;
 
 import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.Uuids;
+import dev.marregui.cdb.internal.plan.Plan;
 import dev.marregui.cdb.internal.vector.Cursor;
 import dev.marregui.cdb.internal.vector.Field;
 import dev.marregui.cdb.internal.vector.Hashing;
@@ -14,8 +15,7 @@ import dev.marregui.cdb.internal.vector.Vector;
 
 /**
  * Row-level helpers the row operators share: copies between vectors, the row identity of the set operators (NULL equals
- * NULL, as QuestDB compares rows), the value order (NULL first), ORDER BY's (a DOUBLE NULL last) and the close of two
- * children.
+ * NULL, as QuestDB compares rows), the order of a sort key's values and the close of two children.
  */
 final class Rows {
 
@@ -119,48 +119,50 @@ final class Rows {
     }
 
     /**
-     * The ascending order of value {@code ia} of {@code a} and value {@code ib} of {@code b}: NULL before every value,
-     * text by {@link String#compareTo}, false before true, a UUID by {@link Uuids#compare}, its text's order.
+     * The ascending order of value {@code ia} of {@code a} and value {@code ib} of {@code b}: text by
+     * {@link String#compareTo}, false before true, a UUID by {@link Uuids#compare}, its text's order. A NULL is larger
+     * than every value with {@code nullsLargest}, else smaller. Every operator that orders rows uses it, with
+     * {@link Plan.SortKey#nullsLargest()}, and reverses it for a descending key.
      */
-    static int compare(final Vector a, final int ia, final Vector b, final int ib) {
+    static int sortCompare(final Vector a, final int ia, final Vector b, final int ib, final boolean nullsLargest) {
+        final int nullRank = nullsLargest ? 1 : -1;
         return switch (a.type) {
-            case LONG, TIMESTAMP, TIMESTAMP_NS -> Long.compare(a.getLong(ia), b.getLong(ib));
+            case LONG, TIMESTAMP, TIMESTAMP_NS -> {
+                // a NULL is the smallest long, and one less than it is the largest
+                final long shift = nullsLargest ? 1L : 0L;
+                yield Long.compare(a.getLong(ia) - shift, b.getLong(ib) - shift);
+            }
             case DOUBLE -> {
                 final double x = a.getDouble(ia);
                 final double y = b.getDouble(ib);
                 if (Double.isNaN(x)) {
-                    yield Double.isNaN(y) ? 0 : -1;
+                    yield Double.isNaN(y) ? 0 : nullRank;
                 }
                 if (Double.isNaN(y)) {
-                    yield 1;
+                    yield -nullRank;
                 }
                 yield x < y ? -1 : x > y ? 1 : 0;
             }
-            case BOOLEAN -> Integer.compare(a.getBits(ia) + 1 & 3, b.getBits(ib) + 1 & 3);
+            case BOOLEAN -> {
+                // the bits are 0 for false, 1 for true and 3 for NULL, which one more takes around to 0
+                final int shift = nullsLargest ? 0 : 1;
+                yield Integer.compare(a.getBits(ia) + shift & 3, b.getBits(ib) + shift & 3);
+            }
             case SYMBOL, VARCHAR, JSON -> {
                 if (a.isNull(ia)) {
-                    yield b.isNull(ib) ? 0 : -1;
+                    yield b.isNull(ib) ? 0 : nullRank;
                 }
-                yield b.isNull(ib) ? 1 : a.textCompare(ia, b, ib);
+                yield b.isNull(ib) ? -nullRank : a.textCompare(ia, b, ib);
             }
             case UUID -> {
                 if (a.isNull(ia)) {
-                    yield b.isNull(ib) ? 0 : -1;
+                    yield b.isNull(ib) ? 0 : nullRank;
                 }
-                yield b.isNull(ib) ? 1
+                yield b.isNull(ib) ? -nullRank
                         : Uuids.compare(a.uuidHigh(ia), a.uuidLow(ia), b.uuidHigh(ib), b.uuidLow(ib));
             }
             case DOUBLE_ARRAY, LONG_ARRAY, BINARY -> throw Vector.arrayRefused("order by", a.type, -1);
         };
-    }
-
-    /**
-     * The ORDER BY order of value {@code ia} of {@code a} and value {@code ib} of {@code b}: {@link #compare}'s, except
-     * that a DOUBLE NULL sorts above every number, as QuestDB ranks NaN. Every operator that orders rows uses it.
-     */
-    static int sortCompare(final Vector a, final int ia, final Vector b, final int ib) {
-        final int r = compare(a, ia, b, ib);
-        return r != 0 && a.type == CdbType.DOUBLE && (a.isNull(ia) || b.isNull(ib)) ? -r : r;
     }
 
     /** Closes both cursors; a failure of the first does not skip the second, and the second's is suppressed into it. */

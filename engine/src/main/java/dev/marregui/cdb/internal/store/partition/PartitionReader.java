@@ -172,7 +172,8 @@ public interface PartitionReader {
      * The pre-filter of a scan over a LONG or TIMESTAMP column: of the offsets {@code sel[0, count)} from {@code from},
      * ascending, within the chunk {@code [from, from + n)}, keeps in place, in their order, those whose row may satisfy
      * {@code value op constant}, and returns their count. It may keep a row that fails; it never drops one that holds,
-     * and it keeps every NULL, so the scan's filter, which still runs, decides. A {@code count} of {@code n} offers
+     * and it keeps every NULL, which the bound of a running operator needs, so the scan's filter, which still runs,
+     * decides and drops those no comparison holds for. A {@code count} of {@code n} offers
      * every row of the chunk: {@code sel} is then only written, so the caller need not fill it.
      */
     default int refineLong(
@@ -244,10 +245,9 @@ public interface PartitionReader {
 
     /**
      * {@link #refineLong} for a SYMBOL or VARCHAR column, {@link Compare#EQ} or {@link Compare#NE} and a non-NULL
-     * {@code constant}, but exact, as the filter compares: {@code =} keeps the rows equal to it, {@code !=} the others,
-     * NULLs included (a comparison with one NULL side holds only for {@code !=}). It refuses the stored form of every
-     * row of the chunk {@code [from, from + n)}, survivor or not, so whether a corrupt file fails a query does not
-     * depend on the order the terms run in.
+     * {@code constant}, but exact, as the filter compares: {@code =} keeps the rows equal to it, {@code !=} the other
+     * values, and neither keeps a NULL. It refuses the stored form of every row of the chunk {@code [from, from + n)},
+     * survivor or not, so whether a corrupt file fails a query does not depend on the order the terms run in.
      */
     default int refineText(
             final int column,
@@ -265,7 +265,7 @@ public interface PartitionReader {
         int kept = 0;
         for (int i = 0; i < count; i++) {
             final String v = values[sel[i]];
-            if (op.holds(v != null && v.equals(constant) ? 0 : 1)) {
+            if (v != null && op.holds(v.equals(constant) ? 0 : 1)) {
                 sel[kept++] = sel[i];
             }
         }

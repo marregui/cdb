@@ -122,8 +122,9 @@ col=doc:JSON
 an older number, and a cdb that knows no newer one can read it. A table with `COMPRESSION ON` has one line more,
 `compressed=true` after `dedup`, and format 9. The table of a materialised view has the lines `view=`, `refresh=` and
 `viewInput=`, and format 10. A BOOLEAN column that can be NULL is written `col=alarm:BOOLEAN:nullable`, in format 11. So
-is `nullBooleans=true`, for a view whose query has a BOOLEAN that can be NULL, or compares whole rows of a `SELECT *`,
-where a column added later can be one.
+is `nullBooleans=true`, for a view whose query answers otherwise under the rules of 1.16, such as one that compares a
+value that can be NULL. It also stands on a view that compares whole rows of a `SELECT *`, where a column added later
+can be one.
 
 A column change writes the new `_meta` first and the table's new state, `_txn`, second. When it drops or renames a
 column, or changes a JSON schema, the old text is kept in `_meta.prev` until `_txn` holds. If the process dies in
@@ -146,7 +147,8 @@ terms and the readers of the column files both need it, and `holds(order)` turns
 A `ViewDef` is the definition of a materialised view: the text of its query, a `RefreshPolicy` and one `ViewInput` for
 each table the query reads. A `ViewInput` says how a changed row of that table maps to buckets of the view. Its
 `ViewMapping` is `EXACT` (its own bucket), `BOUNDED` (up to a fixed distance before or after) or `FULL` (all of them).
-`nullBooleans` is false in a view an earlier release made, whose query then takes `false` for NULL.
+`nullBooleans` is false in a view an earlier release made, whose query then keeps the rules of that release for NULL,
+`BETWEEN`, `||` and numbers out of range. It is false too in a new view whose query answers the same under both.
 `TimeSpans` is a set of time ranges, sorted and apart, with the arithmetic on them: join, cut out, intersect.
 
 ### 2.7 Threads

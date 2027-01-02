@@ -10,7 +10,7 @@ import dev.marregui.cdb.Cdb;
 import static dev.marregui.cdb.internal.exec.SqlRows.rows;
 import static org.assertj.core.api.Assertions.assertThat;
 
-/// A window's ORDER BY orders a DOUBLE NULL as the query's ORDER BY does and as QuestDB does, above every number:
+/// A window's ORDER BY orders a DOUBLE NULL as the query's ORDER BY does and as PostgreSQL does, above every number:
 /// last ascending, first descending. A window with no PARTITION BY runs serially, one with PARTITION BY partition by
 /// partition on the query pool: both are covered.
 class WindowNullOrderTest {

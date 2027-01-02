@@ -332,7 +332,7 @@ class BinaryTest {
             NULL::BINARY ~ NULL
             length(b) ~ 2
             length('\\x'::BINARY) ~ 0
-            length(NULL::BINARY) ~ -1
+            length(NULL::BINARY) ~ NULL
             length(convert_to('\u20ac', 'UTF8')) ~ 3
             b = '\\xDEAD'::BINARY ~ true
             b != '\\xdeae'::BINARY ~ true

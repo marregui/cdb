@@ -38,14 +38,14 @@ class DeleteRunnerTest {
                 "2026-11-15T10:00:00Z|c|");
     }
 
-    /// A condition is never NULL: where x is NULL, `x != 3` is TRUE, so the rows whose x is NULL go with the others
-    /// unlike 3.
+    /// Where x is NULL, `x != 3` is NULL and its row stays; `IS DISTINCT FROM` removes those rows too.
     @Test
-    void notEqualRemovesTheRowsWhereTheValueIsNull() {
+    void notEqualKeepsTheRowsWhereTheValueIsNull() {
         sql("CREATE TABLE t (ts TIMESTAMP, x LONG) TIMESTAMP(ts) PARTITION BY DAY",
                 "INSERT INTO t VALUES ('2026-11-14T10:00:00.000000Z', 3), ('2026-11-14T11:00:00.000000Z', NULL),"
                         + " ('2026-11-15T10:00:00.000000Z', 4), ('2026-11-16T10:00:00.000000Z', NULL)");
-        assertThat(delete("DELETE FROM t WHERE x != 3")).isEqualTo(3);
+        assertThat(delete("DELETE FROM t WHERE x != 3")).isEqualTo(1);
+        assertThat(delete("DELETE FROM t WHERE x IS DISTINCT FROM 3")).isEqualTo(2);
         assertThat(select("SELECT * FROM t")).containsExactly("2026-11-14T10:00:00Z|3");
     }
 

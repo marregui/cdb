@@ -27,7 +27,7 @@ import dev.marregui.cdb.internal.vector.Vector;
  * An inner or left join whose condition gives a {@link KeySpan}, over a right side that is a segment: the rows are
  * {@link JoinCursor}'s, in its order. The right rows are held by key in time order, and a left row finds those in its
  * span by binary search. The terms of the condition that are neither a key nor an end of the span decide each pair so
- * found.
+ * found. A row whose key has a NULL that matches nothing is in no run, so no row of the other side finds it.
  *
  * <p>A right much larger than the left is read after it: its frames keep, on the pool, only the rows in a span some
  * left row of their key asks for. Any other right is read whole first, and the left streams. {@link JoinCursor} runs
@@ -72,6 +72,8 @@ final class SpanJoinCursor implements FramedCursor {
     private boolean leftFirst;
     // whether leftPages holds all of the left
     private boolean leftHeld;
+    // whether a left row's span is out of range: the right rows held are then those of the rows before it
+    private boolean leftStopped;
     private int leftRows;
     private boolean opened;
     // the right rows held, by key; null when there are none
@@ -357,8 +359,9 @@ final class SpanJoinCursor implements FramedCursor {
                 ahead.release();
             }
             rows = instead(again == null ? leftAgain(null, null) : again);
-        } else if (rights == null && "inner".equals(join.kind())) {
-            // as JoinCursor: an inner join without a right row reads no left one
+        } else if (rights == null && "inner".equals(join.kind()) && !leftStopped) {
+            // as JoinCursor: an inner join without a right row reads no left one. A left that stopped is read up to its
+            // error, as the rows after it may have pairs
             close();
         } else if (again != null && input == null) {
             rows = new Pairs(again);
@@ -395,11 +398,21 @@ final class SpanJoinCursor implements FramedCursor {
     private boolean holdSpans() {
         final Ends ends = new Ends();
         final List<Page> spanned = new ArrayList<>(leftPages.size());
-        for (final Page page : leftPages) {
-            spanned.add(ends.beside(page));
+        // up to a row whose span has an end out of range, where the pairs end too
+        final RangedInput held = new RangedInput(new Held(leftPages));
+        int rowCount = 0;
+        Page page;
+        while ((page = held.next()) != null) {
+            final Page withEnds = held.upTo(page, ends::beside);
+            if (withEnds != null) {
+                spanned.add(withEnds);
+                rowCount += withEnds.size;
+            }
         }
+        leftStopped = held.isStopped();
         final int width = left.fields().size();
-        final KeyedRows lefts = KeyedRows.of(spanned, leftRows, span.leftKeys(), span.rightKeys(), width, ctx);
+        final KeyedRows lefts = KeyedRows.of(spanned, rowCount, span.leftKeys(), withoutNull(span.leftKeys()),
+                span.rightKeys(), width, ctx);
         if (lefts == null) {
             return false;
         }
@@ -427,12 +440,25 @@ final class SpanJoinCursor implements FramedCursor {
             pages.add(kept.page(p));
         }
         keyedBytes.set(KeyedRows.BUILD_BYTES * kept.rowCount());
-        rights = KeyedRows.of(pages, kept.rowCount(), span.rightKeys(), span.leftKeys(), span.rightTimestamp(), ctx);
+        rights = KeyedRows.of(pages, kept.rowCount(), span.rightKeys(), withoutNull(span.rightKeys()), span.leftKeys(),
+                span.rightTimestamp(), ctx);
         if (rights == null) {
             return false;
         }
         keyedBytes.set(rights.heapBytes());
         return true;
+    }
+
+    // those of a side's key columns in which NULL matches nothing
+    private int[] withoutNull(final int[] keys) {
+        final int[] columns = new int[keys.length];
+        int n = 0;
+        for (int k = 0; k < keys.length; k++) {
+            if (!span.nullMatches()[k]) {
+                columns[n++] = keys[k];
+            }
+        }
+        return Arrays.copyOf(columns, n);
     }
 
     // scan over what it and ranges both hold, or more: of two lists of ranges its own stays
@@ -474,6 +500,7 @@ final class SpanJoinCursor implements FramedCursor {
                 final Vector first = ends[e] == null ? null : ends[e].eval(page);
                 final Vector second = ends[e + 1] == null ? null : ends[e + 1].eval(page);
                 final boolean strict = span.ends().get(e >> 1).strict();
+                final boolean symmetric = span.ends().get(e >> 1).symmetric();
                 for (int r = 0; r < page.size; r++) {
                     long from = first == null ? Vector.NULL_LONG + 1 : first.getLong(r);
                     long to = second == null ? Long.MAX_VALUE : second.getLong(r);
@@ -489,7 +516,7 @@ final class SpanJoinCursor implements FramedCursor {
                         } else {
                             to--;
                         }
-                    } else if (from > to) {
+                    } else if (from > to && symmetric) {
                         final long larger = from;
                         from = to;
                         to = larger;
@@ -614,13 +641,15 @@ final class SpanJoinCursor implements FramedCursor {
     /**
      * The pairs of the left rows it is given: candidates are found for left row after left row of a page until a page
      * of them is full, the rest of the condition decides them together, and those it keeps are copied out, with the
-     * left rows that have none in a left join. Closes the left it is given.
+     * left rows that have none in a left join. Where a left row, or the condition for a pair, has a value
+     * out of its type's range, the pairs before it come first. Closes the left it is given.
      */
     private final class Pairs implements Cursor {
 
         private final VectorFn condition = span.rest() == null ? null : Functions.compile(span.rest(), nowMicros);
         private final Ends ends = new Ends();
         private final Cursor from;
+        private final RangedInput input;
         private final KeyedRows.Lookup keys = rights == null ? null : rights.lookup();
         private final boolean leftJoin = "left".equals(join.kind());
         private final RowsPacker packer = new RowsPacker(join.fields());
@@ -642,9 +671,12 @@ final class SpanJoinCursor implements FramedCursor {
         // the first left row that may still have a pair, and whether it has had one
         private int pending;
         private boolean matched;
+        // whether the condition failed for the candidate after the last one decided
+        private boolean failed;
 
         Pairs(final Cursor from) {
             this.from = from;
+            input = new RangedInput(from);
             for (final int c : read) {
                 candidates.columns[c] = Vector.of(join.fields().get(c).type(), Page.CAPACITY);
             }
@@ -660,17 +692,19 @@ final class SpanJoinCursor implements FramedCursor {
             while (true) {
                 if (!found) {
                     if (in == null || pending == in.size) {
-                        lefts = from.next();
-                        if (lefts == null) {
-                            return packer.flush();
+                        lefts = input.next();
+                        in = lefts == null ? null : input.upTo(lefts, ends::beside);
+                        if (in == null) {
+                            return input.end(packer.flush());
                         }
-                        in = ends.beside(lefts);
                         row = -1;
                         pending = 0;
                     }
                     ctx.check();
                     find();
-                    holds = condition == null ? null : condition.eval(candidates);
+                    if (condition != null) {
+                        decide();
+                    }
                     next = 0;
                     found = true;
                 }
@@ -678,6 +712,9 @@ final class SpanJoinCursor implements FramedCursor {
                     return packer.full();
                 }
                 found = false;
+                if (failed) {
+                    in = null;
+                }
             }
         }
 
@@ -718,6 +755,24 @@ final class SpanJoinCursor implements FramedCursor {
                 }
             }
             candidates.size = n;
+        }
+
+        // which candidates hold; those before the first the condition fails for, whose left row is then the last
+        private void decide() {
+            final int all = candidates.size;
+            final Page decided = input.upTo(candidates, this::held);
+            final int size = decided == null ? 0 : decided.size;
+            if (size < all) {
+                failed = true;
+                row = leftRow[size];
+                candidates.size = size;
+            }
+        }
+
+        // pairs, with the condition's answer for each
+        private Page held(final Page pairs) {
+            holds = condition.eval(pairs);
+            return pairs;
         }
 
         // the run of the candidates of left row r

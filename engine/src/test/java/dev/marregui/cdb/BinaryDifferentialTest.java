@@ -60,7 +60,10 @@ class BinaryDifferentialTest {
 
     private static void assertBytes(final CdbResult rows, final int row, final byte[] a, final byte[] b) {
         assertThat(rows.getBinary(row, 0)).as("a, row %d", row).isEqualTo(a);
-        assertThat(rows.getLong(row, 1)).as("length, row %d", row).isEqualTo(a == null ? -1L : a.length);
+        assertThat(rows.isNull(row, 1)).as("no length, row %d", row).isEqualTo(a == null);
+        if (a != null) {
+            assertThat(rows.getLong(row, 1)).as("length, row %d", row).isEqualTo(a.length);
+        }
         if (a != null && b != null) {
             assertThat(rows.getBoolean(row, 2)).as("=, row %d", row).isEqualTo(Arrays.equals(a, b));
             assertThat(rows.getBoolean(row, 3)).as("<>, row %d", row).isEqualTo(!Arrays.equals(a, b));
@@ -89,8 +92,7 @@ class BinaryDifferentialTest {
         assertThat(rows.getBinary(row, 11)).as("cast of '%s'", s)
                 .isEqualTo(s != null && s.startsWith("\\x") && HEX.matcher(s.substring(2)).matches()
                         ? HexFormat.of().parseHex(s, 2, s.length()) : null);
-        // || takes NULL for no text
-        assertThat(rows.getBinary(row, 12)).as("cast of '\\x%s'", s).isEqualTo(s == null ? new byte[0] : hex);
+        assertThat(rows.getBinary(row, 12)).as("cast of '\\x%s'", s).isEqualTo(hex);
     }
 
     private static byte[] bytes(final Random random) {

@@ -94,6 +94,115 @@ class ParserTest {
                 at(sql, "a")))), null, null, 0));
     }
 
+    /// `BETWEEN SYMMETRIC` is a call, under a `not` when negated; a column of that name is an operand.
+    @Test
+    void betweenSymmetric() {
+        final String sql = "select 5 between symmetric 9 and 1, x not between symmetric y and -2,"
+                + " z between symmetric and w, v between symmetric + 1 and 3, u between symmetric.a and 4";
+        assertQuery(sql, select(List.of(
+                item(call("between_symmetric", List.of(literal(5L, at(sql, "5")), literal(9L, at(sql, "9")),
+                        literal(1L, at(sql, "1,"))), at(sql, "5"))),
+                item(new Ast.Unary("not", call("between_symmetric", List.of(ident(at(sql, "x not"), "x"),
+                        ident(at(sql, "y and"), "y"), literal(-2L, at(sql, "-2"))), at(sql, "x not")),
+                        at(sql, "x not"))),
+                item(new Ast.Between(ident(at(sql, "z"), "z"), ident(at(sql, "symmetric and"), "symmetric"),
+                        ident(at(sql, "w,"), "w"), false, at(sql, "z"))),
+                item(new Ast.Between(ident(at(sql, "v b"), "v"), new Ast.Binary("+",
+                        ident(at(sql, "symmetric +"), "symmetric"), literal(1L, at(sql, "1 and")),
+                        at(sql, "symmetric +")), literal(3L, at(sql, "3")), false, at(sql, "v b"))),
+                item(new Ast.Between(ident(at(sql, "u b"), "u"), ident(at(sql, "symmetric.a"), "symmetric", "a"),
+                        literal(4L, at(sql, "4")), false, at(sql, "u b")))), null, null, 0));
+    }
+
+    /// `IS [NOT] DISTINCT FROM` takes what binds tighter on its right, and a further `IS` applies to the whole.
+    @Test
+    void distinctFrom() {
+        final String sql = "select a is distinct from b, c is not distinct from d = 1, e is distinct from f is null";
+        final Ast.Expr equal = new Ast.Binary("=", ident(at(sql, "d ="), "d"), literal(1L, at(sql, "1")),
+                at(sql, "d ="));
+        final Ast.Expr distinct = new Ast.Binary("distinct_from", ident(at(sql, "e is"), "e"),
+                ident(at(sql, "f is"), "f"), at(sql, "e is"));
+        assertQuery(sql, select(List.of(
+                item(new Ast.Binary("distinct_from", ident(at(sql, "a is"), "a"), ident(at(sql, "b,"), "b"),
+                        at(sql, "a is"))),
+                item(new Ast.Binary("not_distinct_from", ident(at(sql, "c is n"), "c"), equal, at(sql, "c is n"))),
+                item(new Ast.IsNull(distinct, false, at(sql, "e is")))), null, null, 0));
+    }
+
+    /// `IS [NOT] TRUE`, `FALSE` and `UNKNOWN` compare with that BOOLEAN, NULL for `UNKNOWN`; `NOT` binds looser.
+    @Test
+    void truthTests() {
+        final String sql = "select a is true, b is not false, c is unknown, d is not unknown, not e is TRUE";
+        final Ast.Expr unknown = new Ast.Cast(literal(null, at(sql, "unknown,")), "BOOLEAN", at(sql, "unknown,"));
+        final int last = sql.lastIndexOf("unknown");
+        assertQuery(sql, select(List.of(
+                item(new Ast.Binary("not_distinct_from", ident(at(sql, "a is"), "a"), literal(true, at(sql, "true")),
+                        at(sql, "a is"))),
+                item(new Ast.Binary("distinct_from", ident(at(sql, "b is"), "b"), literal(false, at(sql, "false")),
+                        at(sql, "b is"))),
+                item(new Ast.Binary("not_distinct_from", ident(at(sql, "c is"), "c"), unknown, at(sql, "c is"))),
+                item(new Ast.Binary("distinct_from", ident(at(sql, "d is"), "d"),
+                        new Ast.Cast(literal(null, last), "BOOLEAN", last), at(sql, "d is"))),
+                item(new Ast.Unary("not", new Ast.Binary("not_distinct_from", ident(at(sql, "e is"), "e"),
+                        literal(true, at(sql, "TRUE")), at(sql, "e is")), at(sql, "not e")))), null, null, 0));
+    }
+
+    /// An order item says where its NULLs go, in the query and in a window; without it they are the largest values.
+    @Test
+    void orderItemsPlaceNulls() {
+        final String sql = "select a from t order by a nulls first, b desc nulls LAST, c asc, d desc, nulls";
+        assertThat(((Ast.Select) ((Ast.Query) Parser.parse(sql)).body()).orderBy()).containsExactly(
+                new Ast.OrderItem(ident(at(sql, "a nulls"), "a"), false, true),
+                new Ast.OrderItem(ident(at(sql, "b desc"), "b"), true, false),
+                new Ast.OrderItem(ident(at(sql, "c asc"), "c"), false, false),
+                new Ast.OrderItem(ident(at(sql, "d desc"), "d"), true, true),
+                new Ast.OrderItem(ident(sql.lastIndexOf("nulls"), "nulls"), false, false));
+        refusedAt("select a from t order by a nulls", "nulls");
+        refusedAt("select a from t order by a nulls desc", "nulls");
+    }
+
+    /// `LIMIT` and `OFFSET` in either order, each once; `LIMIT ALL` is no limit, and OFFSET alone has none.
+    @Test
+    void limitAndOffset() {
+        final String both = "select a from t limit 1 offset 2";
+        assertThat(limit(both)).isEqualTo(new Ast.Limit(literal(1L, at(both, "1")), null, literal(2L, at(both, "2"))));
+        final String turned = "select a from t offset 2 limit 1";
+        assertThat(limit(turned)).isEqualTo(
+                new Ast.Limit(literal(1L, at(turned, "1")), null, literal(2L, at(turned, "2"))));
+        final String alone = "select a from t offset 2";
+        assertThat(limit(alone)).isEqualTo(new Ast.Limit(null, null, literal(2L, at(alone, "2"))));
+        assertThat(limit("select a from t limit all")).isEqualTo(new Ast.Limit(null, null));
+        refusedAt("select a from t offset 1 limit 1 offset 2", "offset 2");
+        refusedAt("select a from t limit 1 offset 1 limit 2", "limit 2");
+        refusedAt("select a from t x limit 1, 2 offset 1", "limit");
+    }
+
+    /// `OFFSET` after a table or an item is the clause where a constant starts, and an alias elsewhere.
+    @Test
+    void offsetIsAnAliasWhereNoConstantFollows() {
+        for (final String constant : List.of("2", "'2'", "(2)", "-2", "null", "cast('2' as long)")) {
+            assertThat(limit("select a from t offset " + constant).offset()).as(constant).isNotNull();
+        }
+        for (final String rest : List.of("", " where a > 1", " timestamp(ts)", " order by a")) {
+            final Ast.Select query = (Ast.Select) ((Ast.Query) Parser.parse("select a from t offset" + rest)).body();
+            assertThat(query.limit()).as(rest).isNull();
+            assertThat(query.from().toString()).as(rest).contains("alias=offset");
+        }
+        for (final String rest : List.of(" where (offset.a > 1)", " join (select b from u) v on (a = b)",
+                " order by (a)", " group by (a)", " union (select b from u)")) {
+            assertThat(Parser.parse("select a from t offset" + rest).toString()).as(rest).contains("alias=offset");
+        }
+        assertThat(Parser.parse("select a offset from (select 1 a)").toString()).contains("alias=offset");
+        refusedAt("create view v as select a from t offset $1", "$1");
+    }
+
+    /// `SELECT ALL` is `SELECT`.
+    @Test
+    void selectAll() {
+        final String sql = "select all x";
+        assertQuery(sql, select(List.of(item(ident(at(sql, "x"), "x"))), null, null, 0));
+    }
+
     /// `IN` over a list, `NOT IN` over a subquery.
     @Test
     void inListAndSubquery() {
@@ -478,6 +587,10 @@ class ParserTest {
         return pos;
     }
 
+    private static Ast.Expr call(final String name, final List<Ast.Expr> args, final int pos) {
+        return new Ast.Call(name, args, false, false, null, pos);
+    }
+
     private static List<Ast.ColumnSpec> columns(final String sql) {
         return ((Ast.CreateTable) Parser.parse(sql)).columns();
     }
@@ -506,6 +619,10 @@ class ParserTest {
 
     private static Ast.SelectItem item(final Ast.Expr expr, final String alias) {
         return new Ast.SelectItem(expr, alias);
+    }
+
+    private static Ast.Limit limit(final String sql) {
+        return ((Ast.Select) ((Ast.Query) Parser.parse(sql)).body()).limit();
     }
 
     private static Ast.Literal literal(final Object value, final int pos) {

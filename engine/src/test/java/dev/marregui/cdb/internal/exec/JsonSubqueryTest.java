@@ -119,13 +119,13 @@ class JsonSubqueryTest {
         assertThat(rows(cdb.run("select shop, sum(" + UNITS + ") u from o group by shop order by shop")))
                 .containsExactly("n|6", "s|1");
         assertThat(rows(cdb.run("select " + UNITS + " u, count() from o group by u order by u")))
-                .containsExactly("|3", "1|1", "6|1");
+                .containsExactly("1|1", "6|1", "|3");
         assertThat(rows(cdb.run("select " + UNITS + " u, count() c from o group by " + UNITS + " having " + UNITS
                 + " > 1"))).containsExactly("6|1");
         assertThat(rows(cdb.run("select ts, max(" + UNITS + ") m from o sample by 1d")))
                 .containsExactly("2026-06-01T00:00:00Z|6", "2026-06-02T00:00:00Z|", "2026-06-03T00:00:00Z|1");
         assertThat(rows(cdb.run("select distinct " + UNITS + " > 0 x from o order by x")))
-                .containsExactly("false", "true");
+                .containsExactly("true", "");
         assertThat(rows(cdb.run("select id, row_number() over (order by ts) r, " + UNITS + " u from o limit 1")))
                 .containsExactly("1|1|6");
         assertThat(rows(cdb.run("select a.id, b.id from o a join o b on a.id = b.id"

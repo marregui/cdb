@@ -13,10 +13,11 @@ import dev.marregui.cdb.internal.vector.Vector;
 /**
  * Arithmetic, {@code abs}, {@code round}, {@code floor} and {@code ceil}, with QuestDB's results: a NULL operand gives
  * NULL; LONG division is integer division truncated toward zero and {@code %} takes the dividend's sign; dividing by
- * zero gives NULL (NaN for DOUBLE); a LONG result that lands on {@link Long#MIN_VALUE} reads as NULL, so
- * {@code MAX + 1} is NULL. The operands meet in DOUBLE when either is DOUBLE or the result is; otherwise in longs,
- * TIMESTAMP and LONG alike. One result differs: {@code round} of a value too large for QuestDB's arithmetic is right
- * here, saturated or a digit off there.
+ * zero gives NULL (NaN for DOUBLE). The operands meet in DOUBLE when either is DOUBLE or the result is; otherwise in
+ * longs, TIMESTAMP and LONG alike. As in PostgreSQL, a LONG or a timestamp out of its range is an error
+ * ({@link OutOfRange}), {@link Long#MIN_VALUE}, which reads as NULL, included; {@code round(x)} takes a tie to the even
+ * neighbour, and a tie written in the statement away from zero. {@code round(x, scale)} of a value too large for
+ * QuestDB's arithmetic is right here, saturated or a digit off there.
  */
 final class Arithmetic {
 
@@ -25,14 +26,22 @@ final class Arithmetic {
     static final int MUL = 2;
     static final int DIV = 3;
     static final int MOD = 4;
+    /**
+     * Added to an operator, its LONG and TIMESTAMP results wrap and its TIMESTAMP_NS sums and differences are NULL
+     * where they leave the range: what the operators gave before they failed there, which a stored view may still read.
+     */
+    static final int WRAPS = 8;
 
     // 2^53: from here on a double no longer holds every whole number, so the digits read off a value scaled past it are
     // noise, and the value is rounded in decimal instead
     private static final double EXACT_RANGE = 0x1p53;
+    // added to a long in the range of an int, it leaves the high half zero, and to no other
+    private static final long INT_RANGE = 1L << 31;
     // QuestDB's Numbers.roundHalfUp tolerance, kept so that 1.005 rounds to 1.01 as it does there
     private static final double TOLERANCE = 1E-15;
     // 2^52: every double from here on is a whole number
     private static final double WHOLE = 0x1p52;
+    private static final String SYMBOLS = "+-*/%";
     // the scales roundHalfUp accepts: scale + 2 < 18 and scale > -18
     private static final int MAX_POWER = 18;
     private static final double[] POW10 = new double[MAX_POWER];
@@ -70,7 +79,7 @@ final class Arithmetic {
         final CdbType natural = Cast.isLongs(type) ? type : CdbType.LONG;
         final CdbType operands = left.type() == CdbType.TIMESTAMP_NS || right.type() == CdbType.TIMESTAMP_NS
                 ? CdbType.TIMESTAMP_NS : CdbType.LONG;
-        final boolean mixedDifference = op == SUB && left.type().isTimestamp() && right.type().isTimestamp()
+        final boolean mixedDifference = (op & ~WRAPS) == SUB && left.type().isTimestamp() && right.type().isTimestamp()
                 && left.type() != right.type();
         final boolean leftMicros = left.type() == CdbType.TIMESTAMP;
         final VectorFn a = Cast.arg(left, mixedDifference ? left.type() : operands, nowMicros);
@@ -79,20 +88,15 @@ final class Arithmetic {
         return Cast.exact(page -> {
             final Vector x = a.eval(page);
             final Vector y = b.eval(page);
-            for (int i = 0, n = page.size; i < n; i++) {
-                final long aValue = x.getLong(i);
-                final long bValue = y.getLong(i);
-                // TIMESTAMP_NS + and - give NULL on overflow, where longOp wraps (ADR 0020)
-                if (mixedDifference) {
-                    out.setLong(i, leftMicros ? subtractNanosFromMicros(aValue, bValue)
-                            : -subtractNanosFromMicros(bValue, aValue));
-                } else if (operands == CdbType.TIMESTAMP_NS && op == ADD) {
-                    out.setLong(i, Timestamps.addNanosOrNull(aValue, bValue));
-                } else if (operands == CdbType.TIMESTAMP_NS && op == SUB) {
-                    out.setLong(i, Timestamps.subtractNanosOrNull(aValue, bValue));
-                } else {
-                    out.setLong(i, longOp(op, aValue, bValue));
-                }
+            final int n = page.size;
+            final long over = mixedDifference ? subtractMixed(x, y, out, n, leftMicros) : switch (op & ~WRAPS) {
+                case ADD -> add(x, y, out, n);
+                case SUB -> subtract(x, y, out, n);
+                case MUL -> multiply(x, y, out, n);
+                default -> divide(op & ~WRAPS, x, y, out, n);
+            };
+            if (over < 0L) {
+                leaveRange(op, x, y, out, n, mixedDifference, operands == CdbType.TIMESTAMP_NS);
             }
             return out;
         }, natural, type);
@@ -153,11 +157,13 @@ final class Arithmetic {
     }
 
     /**
-     * {@code round(x)}: half up as {@link Math#round(double)}; {@code round(x, scale)}: half away from zero, as
-     * QuestDB's.
+     * {@code round(x)}: a tie goes to the even neighbour, or away from zero when {@code x} is a number the statement
+     * writes, which PostgreSQL holds as a decimal; {@code round(x, scale)}: half away from zero, as QuestDB's.
      */
     static VectorFn round(final List<Bound> args, final CdbType type, final long nowMicros) {
-        final VectorFn a = Cast.arg(args.get(0), CdbType.DOUBLE, nowMicros);
+        final Bound value = args.getFirst();
+        final VectorFn a = args.size() == 1 && isWrittenDouble(value) ? wholes(value, nowMicros)
+                : Cast.arg(value, CdbType.DOUBLE, nowMicros);
         final VectorFn s = args.size() > 1 ? Cast.arg(args.get(1), CdbType.LONG, nowMicros) : null;
         final Vector out = Vector.of(CdbType.DOUBLE, Page.CAPACITY);
         return Cast.exact(page -> {
@@ -170,23 +176,29 @@ final class Arithmetic {
         }, CdbType.DOUBLE, type);
     }
 
-    /** LONG and TIMESTAMP arithmetic: NULL for a NULL operand or a zero divisor; overflow wraps. */
+    /**
+     * LONG and TIMESTAMP arithmetic: NULL for a NULL operand or a zero divisor; an error out of range, unless
+     * {@code op} {@link #WRAPS}.
+     */
     static long longOp(final int op, final long a, final long b) {
         if (a == Vector.NULL_LONG || b == Vector.NULL_LONG) {
             return Vector.NULL_LONG;
         }
-        return switch (op) {
+        final int operator = op & ~WRAPS;
+        final long result = switch (operator) {
             case ADD -> a + b;
             case SUB -> a - b;
             case MUL -> a * b;
-            case DIV -> b == 0 ? Vector.NULL_LONG : a / b;
-            case MOD -> b == 0 ? Vector.NULL_LONG : a % b;
-            default -> throw new IllegalArgumentException("unknown arithmetic operator [op=" + op + "]");
+            default -> quotient(operator, a, b);
         };
+        if (operator == op && overflow(op, a, b, result) < 0L) {
+            throw OutOfRange.of(CdbType.LONG, symbol(op), a, b);
+        }
+        return result;
     }
 
     static double doubleOp(final int op, final double a, final double b) {
-        return switch (op) {
+        return switch (op & ~WRAPS) {
             case ADD -> a + b;
             case SUB -> a - b;
             case MUL -> a * b;
@@ -200,8 +212,41 @@ final class Arithmetic {
         if (Double.isNaN(value) || Double.isInfinite(value)) {
             return Double.NaN;
         }
-        // from 2^52 on a double has no fraction to round, and from 2^63 on Math.round saturates
-        return Math.abs(value) >= WHOLE ? value : Math.round(value);
+        return Math.rint(value);
+    }
+
+    /** True when {@code arg} is a DOUBLE the statement writes: a constant, or an expression of constants alone. */
+    static boolean isWrittenDouble(final Bound arg) {
+        return arg.type() == CdbType.DOUBLE && isWritten(arg) && !Functions.canLeaveRange(arg);
+    }
+
+    /** The whole number nearest to {@code arg}, which {@link #isWrittenDouble}, a tie away from zero. */
+    static VectorFn wholes(final Bound arg, final long nowMicros) {
+        final VectorFn written = Functions.compile(arg, nowMicros);
+        final Vector out = Vector.of(CdbType.DOUBLE, Page.CAPACITY);
+        return page -> {
+            final Vector values = written.eval(page);
+            for (int i = 0, n = page.size; i < n; i++) {
+                out.setDouble(i, awayFromZero(values.getDouble(i)));
+            }
+            return out;
+        };
+    }
+
+    /** {@code round(x)} as it was before it took a tie to the even neighbour: up. For a stored view made then. */
+    static VectorFn roundHalfUp(final Bound arg, final CdbType type, final long nowMicros) {
+        final VectorFn a = Cast.arg(arg, CdbType.DOUBLE, nowMicros);
+        final Vector out = Vector.of(CdbType.DOUBLE, Page.CAPACITY);
+        return Cast.exact(page -> {
+            final Vector values = a.eval(page);
+            for (int i = 0, n = page.size; i < n; i++) {
+                final double value = values.getDouble(i);
+                // from 2^52 on a double has no fraction to round, and from 2^63 on Math.round saturates
+                out.setDouble(i, Double.isInfinite(value) ? Double.NaN
+                        : Math.abs(value) < WHOLE ? Math.round(value) : value);
+            }
+            return out;
+        }, CdbType.DOUBLE, type);
     }
 
     /** QuestDB's {@code Numbers.roundHalfUp}: NaN for a NULL value or scale, or a scale outside (-18, 16). */
@@ -214,6 +259,189 @@ final class Arithmetic {
         final double rounded = scale > 0 ? roundPositive(magnitude, (int) scale)
                 : roundNegative(magnitude, (int) -scale);
         return Math.copySign(rounded, value);
+    }
+
+    /*
+     * The loops below give the bits of every row's overflow in one long, negative when a row's result left the range,
+     * and NULL for a NULL operand; those of +, - and * do not branch on a row's values. A page is first computed
+     * with a check of its operands alone: two in [-2^62, 2^62), where x ^ x << 1 is not negative, have a sum and a
+     * difference in range, and two in [-2^31, 2^31) a product. NULL is in neither, so a page with one, or with a wider
+     * operand, is computed again with each row's own check. x & -x is negative for MIN_VALUE, the NULL, alone.
+     */
+
+    private static long add(final Vector x, final Vector y, final Vector out, final int n) {
+        long wide = 0L;
+        for (int i = 0; i < n; i++) {
+            final long a = x.getLong(i);
+            final long b = y.getLong(i);
+            final long sum = a + b;
+            out.setLong(i, sum);
+            // the sum of -2^62 and itself is the NULL
+            wide |= a ^ a << 1 | b ^ b << 1 | sum & -sum;
+        }
+        return wide >= 0L ? 0L : addWide(x, y, out, n);
+    }
+
+    private static long addWide(final Vector x, final Vector y, final Vector out, final int n) {
+        long over = 0L;
+        for (int i = 0; i < n; i++) {
+            final long a = x.getLong(i);
+            final long b = y.getLong(i);
+            final long sum = a + b;
+            final long isNull = (a & -a | b & -b) >> 63;
+            out.setLong(i, sum & ~isNull | isNull << 63);
+            over |= overflow(ADD, a, b, sum) & ~isNull;
+        }
+        return over;
+    }
+
+    private static long subtract(final Vector x, final Vector y, final Vector out, final int n) {
+        long wide = 0L;
+        for (int i = 0; i < n; i++) {
+            final long a = x.getLong(i);
+            final long b = y.getLong(i);
+            out.setLong(i, a - b);
+            wide |= a ^ a << 1 | b ^ b << 1;
+        }
+        return wide >= 0L ? 0L : subtractWide(x, y, out, n);
+    }
+
+    private static long subtractWide(final Vector x, final Vector y, final Vector out, final int n) {
+        long over = 0L;
+        for (int i = 0; i < n; i++) {
+            final long a = x.getLong(i);
+            final long b = y.getLong(i);
+            final long difference = a - b;
+            final long isNull = (a & -a | b & -b) >> 63;
+            out.setLong(i, difference & ~isNull | isNull << 63);
+            over |= overflow(SUB, a, b, difference) & ~isNull;
+        }
+        return over;
+    }
+
+    private static long multiply(final Vector x, final Vector y, final Vector out, final int n) {
+        long wide = 0L;
+        for (int i = 0; i < n; i++) {
+            final long a = x.getLong(i);
+            final long b = y.getLong(i);
+            out.setLong(i, a * b);
+            wide |= a + INT_RANGE | b + INT_RANGE;
+        }
+        return wide >>> Integer.SIZE == 0L ? 0L : multiplyWide(x, y, out, n);
+    }
+
+    private static long multiplyWide(final Vector x, final Vector y, final Vector out, final int n) {
+        long over = 0L;
+        for (int i = 0; i < n; i++) {
+            final long a = x.getLong(i);
+            final long b = y.getLong(i);
+            final long product = a * b;
+            final long isNull = (a & -a | b & -b) >> 63;
+            out.setLong(i, product & ~isNull | isNull << 63);
+            over |= overflow(MUL, a, b, product) & ~isNull;
+        }
+        return over;
+    }
+
+    // a quotient or a remainder of two longs that are not NULL is in range
+    private static long divide(final int op, final Vector x, final Vector y, final Vector out, final int n) {
+        for (int i = 0; i < n; i++) {
+            final long a = x.getLong(i);
+            final long b = y.getLong(i);
+            out.setLong(i, a == Vector.NULL_LONG || b == Vector.NULL_LONG ? Vector.NULL_LONG : quotient(op, a, b));
+        }
+        return 0L;
+    }
+
+    private static long subtractMixed(
+            final Vector x,
+            final Vector y,
+            final Vector out,
+            final int n,
+            final boolean leftMicros
+    ) {
+        long over = 0L;
+        for (int i = 0; i < n; i++) {
+            final long a = x.getLong(i);
+            final long b = y.getLong(i);
+            final long difference = leftMicros ? subtractNanosFromMicros(a, b) : -subtractNanosFromMicros(b, a);
+            out.setLong(i, difference);
+            over |= difference & -difference & ~((a & -a | b & -b) >> 63);
+        }
+        return over;
+    }
+
+    /**
+     * What a page does of which a row's result left the range: it fails for the first such row, or under
+     * {@link #WRAPS} keeps the wrapped results, a TIMESTAMP_NS sum or difference as NULL.
+     */
+    private static void leaveRange(
+            final int op,
+            final Vector x,
+            final Vector y,
+            final Vector out,
+            final int n,
+            final boolean mixedDifference,
+            final boolean nanos
+    ) {
+        final int operator = op & ~WRAPS;
+        for (int i = 0; i < n; i++) {
+            final long a = x.getLong(i);
+            final long b = y.getLong(i);
+            final long result = out.getLong(i);
+            final boolean left = a != Vector.NULL_LONG && b != Vector.NULL_LONG
+                    && (mixedDifference ? result == Vector.NULL_LONG : overflow(operator, a, b, result) < 0L);
+            if (left && operator == op) {
+                throw OutOfRange.of(out.type, symbol(op), a, b);
+            }
+            if (left && nanos && operator != MUL) {
+                out.setLong(i, Vector.NULL_LONG);
+            }
+        }
+    }
+
+    // negative when the result of two operands that are not NULL left the range, or is the one value that reads as NULL
+    private static long overflow(final int op, final long a, final long b, final long result) {
+        return switch (op) {
+            case ADD -> (a ^ result) & (b ^ result) | result & -result;
+            case SUB -> (a ^ b) & (a ^ result) | result & -result;
+            case MUL -> {
+                // the high half of a product in range is its sign
+                final long high = Math.multiplyHigh(a, b) ^ result >> 63;
+                yield high | -high | result & -result;
+            }
+            default -> 0L;
+        };
+    }
+
+    private static double awayFromZero(final double value) {
+        final double magnitude = Math.abs(value);
+        // neither NaN nor a value without a fraction
+        if (!(magnitude < WHOLE)) {
+            return value;
+        }
+        final double floor = Math.floor(magnitude);
+        final double whole = magnitude - floor >= 0.5 ? floor + 1.0 : floor;
+        // a decimal has no -0
+        return value < 0.0 ? 0.0 - whole : whole;
+    }
+
+    private static long quotient(final int op, final long a, final long b) {
+        return switch (op) {
+            case DIV -> b == 0 ? Vector.NULL_LONG : a / b;
+            case MOD -> b == 0 ? Vector.NULL_LONG : a % b;
+            default -> throw new IllegalArgumentException("unknown arithmetic operator [op=" + op + "]");
+        };
+    }
+
+    private static String symbol(final int op) {
+        return SYMBOLS.substring(op, op + 1);
+    }
+
+    private static boolean isWritten(final Bound b) {
+        return b instanceof Bound.Constant(final Object value, final CdbType _) && !(value instanceof Bound.Subquery)
+                || b instanceof final Bound.Call call && Functions.neverFails(call) && Functions.rowLocal(call)
+                        && call.args().stream().allMatch(Arithmetic::isWritten);
     }
 
     // Subtract in the coarser unit first so an out-of-range instant can still yield a representable duration.

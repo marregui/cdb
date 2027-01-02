@@ -499,7 +499,7 @@ public final class Planner {
 
     /** The condition of a join with {@code json_each}, bound by {@code binder}. */
     static Bound eachCondition(final Binder binder, final String kind, final Ast.Expr on, final int pos) {
-        final Bound predicate = binder.bindValue(on);
+        final Bound predicate = NullAsFalse.condition(binder.bindCondition(on));
         if (predicate.type() != CdbType.BOOLEAN) {
             throw new CdbException("cannot join on non-boolean condition [kind=" + kind + ']', pos);
         }
@@ -520,13 +520,17 @@ public final class Planner {
         return List.copyOf(fields);
     }
 
-    /** Refuses a term {@code =} of {@code on} between an array or BINARY of the left side and one of the right. */
+    /**
+     * Refuses a term {@code =} or {@code not_distinct_from} of {@code on} between an array or BINARY of the left side
+     * and one of the right.
+     */
     private static void refuseArrayKeys(final Bound on, final int leftWidth, final int pos) {
         final List<Bound> terms = new ArrayList<>();
         Bound.conjuncts(on, terms);
         for (final Bound term : terms) {
             if (term instanceof Bound.Call(final String function, final List<Bound> args, final CdbType _)
-                    && "=".equals(function) && !Vector.isKeyType(args.getFirst().type())
+                    && ("=".equals(function) || "not_distinct_from".equals(function))
+                    && !Vector.isKeyType(args.getFirst().type())
                     && side(args.getFirst(), leftWidth) * side(args.getLast(), leftWidth) < 0) {
                 Binder.refuseArray("join on", args.getFirst().type(), pos);
             }
@@ -551,7 +555,8 @@ public final class Planner {
         // only the left side has typed columns, over its own: a json_each on the right is a step of its own
         final List<Rel.Unreadable> unreadable = left.unreadableWith(right);
         final Rel both = new Rel(left.plan(), cols, -1, left.typed(), unreadable);
-        final Bound predicate = on == null ? null : new Binder(both, null).bindValue(on);
+        final Bound predicate = on == null ? null
+                : NullAsFalse.condition(new Binder(both, null).bindCondition(on));
         if (predicate != null && predicate.type() != CdbType.BOOLEAN) {
             throw new CdbException("cannot join on non-boolean condition [kind=" + kind + ']', pos);
         }
@@ -709,7 +714,7 @@ public final class Planner {
             for (final Ast.OrderItem o : setOp.orderBy()) {
                 final int at = outputIndex(o.expr(), names);
                 Binder.refuseArray("order by", types.get(at), setOp.pos());
-                keys.add(new Plan.SortKey(at, o.descending()));
+                keys.add(sortKey(at, types.get(at), null, o));
             }
             out = new Plan.Sort(out, List.copyOf(keys), -1);
         }
@@ -761,7 +766,9 @@ public final class Planner {
             return (int) (n - 1);
         }
         if (expr instanceof Ast.Ident(final List<String> parts, final int pos)) {
-            for (int i = 0; i < names.size(); i++) {
+            // the rows of a set operation are of neither table
+            final boolean reads = parts.size() == 1 || NullAsFalse.keeps();
+            for (int i = 0; reads && i < names.size(); i++) {
                 if (names.get(i).equalsIgnoreCase(parts.getLast())) {
                     return i;
                 }
@@ -771,9 +778,29 @@ public final class Planner {
         throw new CdbException("cannot order a set operation by an expression", -1);
     }
 
-    /** {@code LIMIT n} rows {@code [0, n)}, {@code LIMIT -n} the last n, {@code LIMIT a, b} rows {@code [a, b)}. */
+    /**
+     * The key of input column {@code column}, of type {@code type}, that {@code item} asks for; {@code value} is what
+     * the column holds, null when that is not one expression. A view of a release that ordered NULL as the smallest
+     * value, or a DOUBLE's as the largest, keeps that order.
+     */
+    static Plan.SortKey sortKey(final int column, final CdbType type, final Bound value, final Ast.OrderItem item) {
+        return NullAsFalse.sortsNull(value)
+                ? new Plan.SortKey(column, item.descending(), item.descending() == (type == CdbType.DOUBLE))
+                : new Plan.SortKey(column, item.descending(), item.nullsFirst());
+    }
+
+    /**
+     * {@code LIMIT n} rows {@code [0, n)}, {@code LIMIT -n} the last n, {@code LIMIT a, b} rows {@code [a, b)},
+     * {@code LIMIT n OFFSET m} rows {@code [m, m + n)}; a limit of ALL or NULL is none, and an offset of NULL is 0.
+     */
     Plan limit(final Plan plan, final Ast.Limit limit) {
         if (limit == null || describing()) {
+            return plan;
+        }
+        if (limit.offset() != null) {
+            return offset(plan, limit);
+        }
+        if (limit.hi() == null && rows(limit.lo(), Long.MAX_VALUE) == Long.MAX_VALUE) {
             return plan;
         }
         final long lo = constantLong(limit.lo());
@@ -786,6 +813,23 @@ public final class Planner {
         return new Plan.Limit(lo >= 0 && hi >= 0 ? sorted(plan, Math.max(lo, hi)) : plan, lo, hi);
     }
 
+    private static Plan offset(final Plan plan, final Ast.Limit limit) {
+        final long skipped = rows(limit.offset(), 0L);
+        if (skipped < 0) {
+            throw new CdbException("cannot skip a negative number of rows [offset=" + skipped + ']',
+                    limit.offset().pos());
+        }
+        final long kept = rows(limit.lo(), Long.MAX_VALUE);
+        if (kept < 0) {
+            throw new CdbException("cannot use OFFSET with a LIMIT that counts from the end [limit=" + kept + ']',
+                    limit.lo().pos());
+        }
+        if (kept >= Long.MAX_VALUE - skipped) {
+            return new Plan.Limit(plan, skipped, Long.MAX_VALUE);
+        }
+        return new Plan.Limit(sorted(plan, skipped + kept), skipped, skipped + kept);
+    }
+
     /** {@code plan}, a sort that has no limit yet told that only its first {@code rows} rows are read. */
     private static Plan sorted(final Plan plan, final long rows) {
         if (plan instanceof Plan.Sort(final Plan child, final List<Plan.SortKey> keys, final long limit) && limit < 0) {
@@ -794,13 +838,21 @@ public final class Planner {
         return plan;
     }
 
+    /** The rows {@code expr} counts, or {@code otherwise} when it is absent or NULL. */
+    private static long rows(final Ast.Expr expr, final long otherwise) {
+        return expr == null || constant(expr) instanceof Bound.Constant(final Object value, final CdbType _)
+                && value == null ? otherwise : constantLong(expr);
+    }
+
     private static long constantLong(final Ast.Expr expr) {
-        final Bound b = new Binder(new Rel(new Plan.Source("one_row", List.of(), List.of()), List.of(), -1), null)
-                .bind(expr);
-        if (b instanceof Bound.Constant(final Long n, final CdbType _)) {
+        if (constant(expr) instanceof Bound.Constant(final Long n, final CdbType _)) {
             return n;
         }
         throw new CdbException("cannot limit by non-constant value", -1);
+    }
+
+    private static Bound constant(final Ast.Expr expr) {
+        return new Binder(new Rel(new Plan.Source("one_row", List.of(), List.of()), List.of(), -1), null).bind(expr);
     }
 
     /**
@@ -862,7 +914,8 @@ public final class Planner {
             columns[i] = c;
             values.add(value);
         }
-        final Bound where = update.where() == null ? null : binder.bindValue(update.where());
+        final Bound where = update.where() == null ? null
+                : NullAsFalse.condition(binder.bindCondition(update.where()));
         if (where != null && where.type() != CdbType.BOOLEAN) {
             throw new CdbException("cannot update by non-boolean condition [table=" + def.name() + ", type="
                     + where.type() + ']', update.pos());
@@ -881,7 +934,8 @@ public final class Planner {
             return new Plan.Delete(def.name(), null);
         }
         final Rel rel = Rel.of(scan(def), def.name(), def.timestampIndex());
-        final Bound where = new Binder(rel, null, this, Map.of()).bindValue(delete.where());
+        final Bound where = NullAsFalse.condition(
+                new Binder(rel, null, this, Map.of()).bindCondition(delete.where()));
         if (where.type() != CdbType.BOOLEAN) {
             throw new CdbException("cannot delete by non-boolean condition [table=" + def.name() + ", type="
                     + where.type() + ']', delete.pos());

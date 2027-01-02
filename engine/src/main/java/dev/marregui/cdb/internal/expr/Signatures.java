@@ -46,11 +46,11 @@ public final class Signatures {
             case "*", "/" -> elementwise(function, args);
             case "%" -> numeric(function, args, 2);
             case "neg" -> negation(function, args);
-            case "=", "!=", "<", "<=", ">", ">=" -> comparison(function, args);
+            case "=", "!=", "<", "<=", ">", ">=", "distinct_from", "not_distinct_from" -> comparison(function, args);
             case "and", "or" -> logical(function, args, 2);
             case "not" -> logical(function, args, 1);
             case "in", "not_in" -> in(function, args);
-            case "between" -> between(function, args);
+            case "between", "between_symmetric" -> between(function, args);
             case "is_null", "is_not_null" -> unary(function, args, CdbType.BOOLEAN);
             case "like", "ilike" -> like(function, args);
             case "case" -> caseOf(function, args);
@@ -124,6 +124,11 @@ public final class Signatures {
         return COMPARISONS.contains(function);
     }
 
+    /** True for {@code IS [NOT] DISTINCT FROM}, typed as {@code =} and never NULL. */
+    public static boolean isDistinctness(final String function) {
+        return "distinct_from".equals(function) || "not_distinct_from".equals(function);
+    }
+
     /** True when {@code function} is valid only with {@code OVER}. */
     public static boolean isWindowOnly(final String function) {
         return WINDOW_ONLY.contains(function);
@@ -131,8 +136,8 @@ public final class Signatures {
 
     /**
      * The type of {@code function} called with {@code OVER}: {@code sum} and {@code avg} DOUBLE, {@code count} and
-     * {@code row_number} LONG, {@code min}, {@code max}, {@code lag}, {@code lead}, {@code first_value} and
-     * {@code last_value} their argument's type.
+     * {@code row_number} LONG, {@code min}, {@code max}, {@code first_value} and {@code last_value} their argument's
+     * type, {@code lag} and {@code lead} the one it has in common with their default.
      */
     public static CdbType windowType(final String function, final List<CdbType> args) {
         return switch (function) {
@@ -247,7 +252,7 @@ public final class Signatures {
         final CdbType first = args.getFirst();
         final boolean timestamp = args.stream().anyMatch(CdbType::isTimestamp);
         final boolean uuid = !timestamp && args.contains(CdbType.UUID);
-        final boolean equality = "=".equals(function) || "!=".equals(function);
+        final boolean equality = "=".equals(function) || "!=".equals(function) || isDistinctness(function);
         for (final CdbType other : args) {
             if (timestamp ? !timestampOperand(other)
                     : uuid ? other != CdbType.UUID && !isSqlText(other)
@@ -307,7 +312,10 @@ public final class Signatures {
         return out;
     }
 
-    /** {@code lag(x[, offset[, default]])} and {@code lead}: the type of {@code x}. */
+    /**
+     * {@code lag(x[, offset[, default]])} and {@code lead}: the type of {@code x}, or the wider one of the default when
+     * both are numbers or both timestamps. A text default is a text of whatever type {@code x} has.
+     */
     private static CdbType windowValue(final String function, final List<CdbType> args) {
         if (args.isEmpty() || args.size() > 3 || args.size() >= 2 && args.get(1) != CdbType.LONG) {
             throw mismatch(function, args);
@@ -320,6 +328,8 @@ public final class Signatures {
                     || fallback == CdbType.UUID || !Vector.isKeyType(fallback))) {
                 throw mismatch(function, args);
             }
+            final CdbType common = value.isText() ? null : unify(value, fallback);
+            return common == null ? value : common;
         }
         return value;
     }

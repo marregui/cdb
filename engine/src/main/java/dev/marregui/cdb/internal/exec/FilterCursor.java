@@ -12,11 +12,14 @@ import dev.marregui.cdb.internal.vector.Vector;
 
 /**
  * The input's rows where the predicate is true (NULL drops the row), packed into full pages; the last may be shorter.
- * A full input page whose every row is kept, while no row waits to be packed, passes through uncopied.
+ * A full input page whose every row is kept, while no row waits to be packed, passes through uncopied. Where a row of
+ * the input, or the predicate over one, has a value out of its type's range, the rows kept before it come first, and
+ * the error when the next is asked for.
  */
 final class FilterCursor implements Cursor {
 
     private final Cursor child;
+    private final RangedInput input;
     private final VectorFn predicate;
     private final RowsPacker packer;
     private final boolean[] keep = new boolean[Page.CAPACITY];
@@ -31,6 +34,7 @@ final class FilterCursor implements Cursor {
 
     FilterCursor(final Cursor child, final VectorFn predicate) {
         this.child = child;
+        input = new RangedInput(child);
         this.predicate = predicate;
         packer = new RowsPacker(child.fields());
     }
@@ -68,7 +72,7 @@ final class FilterCursor implements Cursor {
             if (page == null) {
                 final Page in = load();
                 if (in == null) {
-                    return packer.flush();
+                    return input.end(packer.flush());
                 }
                 if (kept == in.size && in.isFull() && packer.isEmpty()) {
                     return in;
@@ -110,32 +114,39 @@ final class FilterCursor implements Cursor {
 
     /**
      * The next input page that keeps a row, its mask in {@link #keep} and its count in {@link #kept}; null at the
-     * end.
+     * input's end.
      */
     private Page load() {
         while (true) {
-            final Page in = lending ? child.borrow() : child.next();
+            Page in = lending ? input.borrow() : input.next();
+            if (in != null) {
+                in = input.upTo(in, this::mark);
+            }
             if (in == null) {
                 return null;
             }
-            final Vector mask = predicate.eval(in);
-            if (mask.type != CdbType.BOOLEAN) {
-                throw new CdbException("cannot filter on a predicate that is not BOOLEAN [type=" + mask.type + "]", -1);
-            }
-            final int size = in.size;
-            int count = 0;
-            for (int i = 0; i < size; i++) {
-                final boolean k = mask.getBoolean(i);
-                keep[i] = k;
-                if (k) {
-                    count++;
-                }
-            }
-            if (count > 0) {
-                kept = count;
+            if (kept > 0) {
                 loaded = in;
                 return in;
             }
         }
+    }
+
+    // in, with the predicate's answer for each row and how many it keeps
+    private Page mark(final Page in) {
+        final Vector mask = predicate.eval(in);
+        if (mask.type != CdbType.BOOLEAN) {
+            throw new CdbException("cannot filter on a predicate that is not BOOLEAN [type=" + mask.type + "]", -1);
+        }
+        int count = 0;
+        for (int i = 0, n = in.size; i < n; i++) {
+            final boolean k = mask.getBoolean(i);
+            keep[i] = k;
+            if (k) {
+                count++;
+            }
+        }
+        kept = count;
+        return in;
     }
 }
