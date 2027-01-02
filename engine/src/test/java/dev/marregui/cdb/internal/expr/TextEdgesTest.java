@@ -32,12 +32,12 @@ class TextEdgesTest {
         assertThat(eval(call("to_str", V, ts("2026-11-14T22:05:00.000000Z"), lit("KK")))).isEqualTo("10");
     }
 
-    /// An empty pattern matches nothing, not even empty text.
+    /// An empty pattern matches the empty text and no other.
     @Test
-    void anEmptyLikePatternMatchesNothing() {
-        assertThat(eval(call("like", B, lit(""), lit("")))).isEqualTo("false");
+    void anEmptyLikePatternMatchesEmptyText() {
+        assertThat(eval(call("like", B, lit(""), lit("")))).isEqualTo("true");
         assertThat(eval(call("like", B, lit("a"), lit("")))).isEqualTo("false");
-        assertThat(eval(call("ilike", B, lit(""), lit("")))).isEqualTo("false");
+        assertThat(eval(call("ilike", B, lit(""), lit("")))).isEqualTo("true");
     }
 
     /// A constant pattern that ends with the escape character is refused; one read per row matches nothing; an
@@ -59,7 +59,7 @@ class TextEdgesTest {
     }
 
     /// Text to LONG takes a trailing `L` or `l` after a digit and `_` between groups of digits, as QuestDB's
-    /// `Numbers.parseLong` does; anything else stays NULL.
+    /// `Numbers.parseLong` does, and blanks around the number, as PostgreSQL does; anything else stays NULL.
     @Test
     void textToLongReadsQuestDbsLongLiterals() {
         final CdbType l = CdbType.LONG;
@@ -67,7 +67,9 @@ class TextEdgesTest {
         assertThat(eval(call("cast", l, lit("-5l")))).isEqualTo("-5");
         assertThat(eval(call("cast", l, lit("1_000_000")))).isEqualTo("1000000");
         assertThat(eval(call("cast", l, lit("1_2L")))).isEqualTo("12");
-        for (final String refused : new String[] {"L", "-L", "_1", "1__2", "12_", "1_L", "1L2", "12LL", " 12"}) {
+        assertThat(eval(call("cast", l, lit(" \t-12\n")))).isEqualTo("-12");
+        for (final String refused : new String[] {"L", "-L", "_1", "1__2", "12_", "1_L", "1L2", "12LL", "1 2", " ",
+            ""}) {
             assertThat(eval(call("cast", l, lit(refused)))).as(refused).isEqualTo("null");
         }
     }

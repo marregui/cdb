@@ -43,7 +43,8 @@ class ScanTermErrorTest {
     private Path root;
 
     /// The row whose text is no timestamp has `fx = -1`: with shortcuts on, a scan term `fx > 0` would drop it
-    /// before the filter reads its text, and the query would answer where with shortcuts off it fails.
+    /// before the filter reads its text, and the query would answer where with shortcuts off it fails. Written before
+    /// the test of the text, the term drops the row either way.
     @Test
     void failingTermFailsWithShortcutsOnAsOff() {
         try (final Store store = Store.open(root)) {
@@ -53,6 +54,11 @@ class ScanTermErrorTest {
                     + " ('2026-12-15T02:00:00Z', 'w', 'garbage', -1)");
             for (final String sql : List.of("SELECT * FROM e2 WHERE fx > 0 AND fv > fts",
                     "SELECT * FROM e2 WHERE fk = 'x' AND fv > fts")) {
+                assertThat(outcome(store, sql, false)).as(sql).isEqualTo(List.of());
+                assertThat(outcome(store, sql, true)).as(sql).isEqualTo(List.of());
+            }
+            for (final String sql : List.of("SELECT * FROM e2 WHERE fv > fts AND fx > 0",
+                    "SELECT * FROM e2 WHERE fv > fts AND fk = 'x'")) {
                 final Object off = outcome(store, sql, false);
                 assertThat(off).as(sql).isEqualTo("CdbException: cannot read text as timestamp [text=garbage]");
                 assertThat(outcome(store, sql, true)).as(sql).isEqualTo(off);

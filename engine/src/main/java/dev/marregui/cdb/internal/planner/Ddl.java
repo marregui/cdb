@@ -58,13 +58,14 @@ final class Ddl {
     /** Maps cdb types and compatible aliases, including the casts pgjdbc emits in simple-query mode. */
     static CdbType type(final String name, final int pos) {
         return switch (name.toUpperCase(Locale.ROOT)) {
-            case "LONG", "INT", "INTEGER", "SHORT", "BYTE", "INT8", "INT4", "INT2" -> CdbType.LONG;
+            case "LONG", "BIGINT", "INT", "INTEGER", "SMALLINT", "SHORT", "BYTE", "INT8", "INT4", "INT2" ->
+                    CdbType.LONG;
             case "DOUBLE", "FLOAT", "FLOAT8", "FLOAT4", "REAL" -> CdbType.DOUBLE;
             case "BOOLEAN", "BOOL" -> CdbType.BOOLEAN;
             case "TIMESTAMP", "TIMESTAMPTZ", "DATE" -> CdbType.TIMESTAMP;
             case "TIMESTAMP_NS" -> CdbType.TIMESTAMP_NS;
             case "SYMBOL" -> CdbType.SYMBOL;
-            case "VARCHAR", "STRING", "CHAR" -> CdbType.VARCHAR;
+            case "VARCHAR", "TEXT", "STRING", "CHAR" -> CdbType.VARCHAR;
             case "JSON" -> CdbType.JSON;
             case "UUID" -> CdbType.UUID;
             case "BINARY", "BYTEA", "BLOB", "VARBINARY" -> CdbType.BINARY;
@@ -449,7 +450,7 @@ final class Ddl {
             }
             return new Plan.DropPartitions(def.name(), from, to, drop.action());
         }
-        final Bound where = new Binder(Rel.of(Planner.scan(def), def.name(), ts), null).bindValue(drop.where());
+        final Bound where = new Binder(Rel.of(Planner.scan(def), def.name(), ts), null).bindCondition(drop.where());
         if (where.type() != CdbType.BOOLEAN) {
             throw new CdbException("cannot drop partitions by non-boolean condition [table=" + def.name() + ", type="
                     + where.type() + ']', pos);

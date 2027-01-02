@@ -141,7 +141,7 @@ class ViewNullBooleanTest {
     @ParameterizedTest
     @ValueSource(booleans = {true, false})
     void aKeyFollowsTheViewsAge(final boolean old) {
-        final List<String> expected = old ? List.of("false|2", "true|1") : List.of("null|1", "false|1", "true|1");
+        final List<String> expected = old ? List.of("false|2", "true|1") : List.of("false|1", "true|1", "null|1");
         try (final ViewRefreshTest.Db db = new ViewRefreshTest.Db(root)) {
             create(db, old, "SELECT date_trunc('hour', ts) AS hour, t.b, count() AS n FROM t"
                     + " GROUP BY date_trunc('hour', ts), b");
@@ -164,7 +164,7 @@ class ViewNullBooleanTest {
         "true; SELECT t.ts, w.n FROM t LEFT JOIN u ON t.ts = u.at ASOF JOIN w ON (k) TOLERANCE 1d; 7, 8, 8",
         "false; SELECT t.ts, w.n FROM t LEFT JOIN u ON t.ts = u.at ASOF JOIN w ON (k) TOLERANCE 1d; 7, 8, null",
         "true; SELECT ts, row_number() OVER (ORDER BY k, ts) AS n FROM t LEFT JOIN u ON t.ts = u.at; 3, 1, 2",
-        "false; SELECT ts, row_number() OVER (ORDER BY k, ts) AS n FROM t LEFT JOIN u ON t.ts = u.at; 3, 2, 1"})
+        "false; SELECT ts, row_number() OVER (ORDER BY k, ts) AS n FROM t LEFT JOIN u ON t.ts = u.at; 2, 1, 3"})
     void aKeyReadAsItIsFollowsTheViewsAge(final boolean old, final String query, final String expected) {
         try (final ViewRefreshTest.Db db = new ViewRefreshTest.Db(root)) {
             create(db, old, null);
@@ -233,6 +233,41 @@ class ViewNullBooleanTest {
             assertThat(TableFiles.format(db.store.def("mv"))).isEqualTo(11);
             assertThat(db.store.def("plain").view().nullBooleans()).isFalse();
             assertThat(TableFiles.format(db.store.def("plain"))).isEqualTo(10);
+        }
+    }
+
+    /// A new view says so too when its query has an expression that an earlier release would answer otherwise: that
+    /// release refuses the table for its format, where it would store rows of its own answers beside these. One
+    /// without such an expression stays one it opens: by a comparison of its time or of what has a value always, or by
+    /// a condition that drops a row for NULL as it did for false.
+    @ParameterizedTest
+    @CsvSource(delimiter = ';', textBlock = """
+            SELECT ts AS hour, count() AS n FROM v WHERE x > 1 SAMPLE BY 1h;                        false
+            SELECT ts AS hour, count() AS n FROM v WHERE x > 1 AND (y = 2 OR x < 9) SAMPLE BY 1h;   false
+            SELECT ts AS hour, count() AS n FROM v WHERE x > 1 AND x IN (2, 3) SAMPLE BY 1h;        false
+            SELECT ts AS hour, count() AS n FROM v WHERE x NOT IN (2, 3) SAMPLE BY 1h;              true
+            SELECT ts AS hour, count() AS n FROM v WHERE NOT x > 1 SAMPLE BY 1h;                    true
+            SELECT ts AS hour, count() AS n FROM v WHERE x != 1 SAMPLE BY 1h;                       true
+            SELECT ts AS hour, count(x > 1) AS n FROM v SAMPLE BY 1h;                               true
+            SELECT ts AS hour, max(dateadd('d', x, ts)) AS n FROM v SAMPLE BY 1h;                   true
+            SELECT ts AS hour, count() AS n FROM v WHERE ts > dateadd('d', -1, '2026-11-01') SAMPLE BY 1h; false
+            SELECT ts AS hour, sum(x + 1) AS n FROM v SAMPLE BY 1h;                                 true
+            SELECT ts AS hour, count(CASE WHEN x = y THEN 1 END) AS n FROM v SAMPLE BY 1h;          true
+            SELECT v.ts AS hour, count() AS n FROM v JOIN t ON v.ts = t.ts AND v.x = 1 SAMPLE BY 1h; false
+            SELECT ts AS hour, count() AS n FROM v SAMPLE BY 1h HAVING max(x) > 1;                  false
+            SELECT ts AS hour, max(x) AS n FROM v SAMPLE BY 1h ORDER BY n;                          true
+            SELECT ts AS hour, count() AS n FROM v WHERE ts > '2026-11-01' SAMPLE BY 1h;            false
+            SELECT ts AS hour, sum(x) AS n FROM v WHERE coalesce(x, 0) > 1 SAMPLE BY 1h;            false
+            SELECT v.ts AS hour, count() AS n FROM v JOIN t ON v.ts = t.ts SAMPLE BY 1h;            false
+            """)
+    void onlyAViewThatAnswersOtherwiseSaysSo(final String query, final boolean marked) {
+        try (final ViewRefreshTest.Db db = new ViewRefreshTest.Db(root)) {
+            create(db, false, null);
+            db.run("CREATE TABLE v (ts TIMESTAMP, x LONG, y LONG) TIMESTAMP(ts) PARTITION BY DAY");
+            db.run("CREATE MATERIALIZED VIEW mv AS " + query);
+
+            assertThat(db.store.def("mv").view().nullBooleans()).isEqualTo(marked);
+            assertThat(TableFiles.format(db.store.def("mv"))).isEqualTo(marked ? 11 : 10);
         }
     }
 

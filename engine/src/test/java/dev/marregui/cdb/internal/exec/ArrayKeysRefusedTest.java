@@ -24,7 +24,7 @@ class ArrayKeysRefusedTest {
                 .isInstanceOf(CdbException.class).hasMessage("cannot join on" + what + " [type=" + type + ']');
         assertThatThrownBy(() -> Rows.same(v, 0, v, 0))
                 .isInstanceOf(CdbException.class).hasMessage("cannot join on" + what + " [type=" + type + ']');
-        assertThatThrownBy(() -> Rows.compare(v, 0, v, 0))
+        assertThatThrownBy(() -> Rows.sortCompare(v, 0, v, 0, true))
                 .isInstanceOf(CdbException.class).hasMessage("cannot order by" + what + " [type=" + type + ']');
     }
 

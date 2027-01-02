@@ -235,7 +235,8 @@ class ParallelSortTest {
         final List<Plan.SortKey> keys = new ArrayList<>();
         final int n = 1 + random.nextInt(3);
         for (int k = 0; k < n; k++) {
-            keys.add(new Plan.SortKey(random.nextInt(ReferenceCursors.FIELDS.size()), random.nextBoolean()));
+            keys.add(new Plan.SortKey(random.nextInt(ReferenceCursors.FIELDS.size()), random.nextBoolean(),
+                    random.nextBoolean()));
         }
         return keys;
     }

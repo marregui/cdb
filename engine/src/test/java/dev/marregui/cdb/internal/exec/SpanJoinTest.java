@@ -1,19 +1,25 @@
 package dev.marregui.cdb.internal.exec;
 
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import dev.marregui.cdb.CdbAppender;
 import dev.marregui.cdb.CdbCancel;
 import dev.marregui.cdb.CdbException;
+import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.internal.exec.pool.QueryContext;
 import dev.marregui.cdb.internal.exec.pool.QueryPool;
+import dev.marregui.cdb.internal.plan.Bound;
 import dev.marregui.cdb.internal.plan.ColumnUse;
+import dev.marregui.cdb.internal.plan.KeySpan;
 import dev.marregui.cdb.internal.plan.Plan;
 import dev.marregui.cdb.internal.planner.Planner;
 import dev.marregui.cdb.internal.sql.Parser;
@@ -46,6 +52,9 @@ class SpanJoinTest {
     private static final int MANY_ROWS = 70_000;
     private static final int[] POOLS = {0, 1, 3, 11};
     private static final String SPAN = "b.ts BETWEEN dateadd('m', -10, a.ts) AND a.ts";
+    /// Ends in the wrong order for every other left row.
+    private static final String TURNED = "b.ts BETWEEN dateadd('m', CASE WHEN a.i % 2 = 0 THEN 10 ELSE -10 END, a.ts)"
+            + " AND a.ts";
     private static final String NOTE = "by key and time span";
 
     @TempDir
@@ -56,7 +65,7 @@ class SpanJoinTest {
     static void fill() {
         final TwoSeedRandom random = TwoSeedRandom.of("cdb.spanjoin", "SpanJoinTest");
         store = Store.open(root);
-        final String columns = " (ts TIMESTAMP, i LONG, s SYMBOL, k LONG, v VARCHAR, d DOUBLE)";
+        final String columns = " (ts TIMESTAMP, i LONG, s SYMBOL, k LONG, v VARCHAR, d DOUBLE, f BOOLEAN)";
         for (final String table : List.of("l", "r", "few", "none", "many", "high")) {
             ddl("CREATE TABLE " + table + columns + " TIMESTAMP(ts) PARTITION BY DAY");
         }
@@ -80,8 +89,8 @@ class SpanJoinTest {
             appender.flush();
         }
         ddl("INSERT INTO few SELECT * FROM r WHERE i % " + FEW + " = 0");
-        ddl("INSERT INTO high SELECT ts, i + " + (MANY_ROWS - 5_000) + ", s, k, v, d FROM r");
-        ddl("INSERT INTO loose SELECT CASE WHEN i % 7 = 0 THEN NULL ELSE ts END, i, s, k, v, d FROM l");
+        ddl("INSERT INTO high SELECT ts, i + " + (MANY_ROWS - 5_000) + ", s, k, v, d, f FROM r");
+        ddl("INSERT INTO loose SELECT CASE WHEN i % 7 = 0 THEN NULL ELSE ts END, i, s, k, v, d, f FROM l");
         for (final String table : List.of("l", "r")) {
             ddl("CREATE TABLE " + table + "n (ts TIMESTAMP_NS, i LONG, s SYMBOL) TIMESTAMP(ts) PARTITION BY DAY");
             ddl("INSERT INTO " + table + "n SELECT ts::TIMESTAMP_NS, i, s FROM " + table);
@@ -99,17 +108,93 @@ class SpanJoinTest {
     @Test
     void everyKey() {
         for (final String on : List.of("a.s = b.s", "b.k = a.k", "a.v = b.v", "a.d = b.d", "a.s = b.v", "b.s = a.v",
-                "a.s = b.s AND a.k = b.k", "a.v = b.s AND b.d = a.d AND a.k = b.k")) {
+                "a.f = b.f", "a.f = b.f AND a.k = b.k", "a.s = b.s AND a.k = b.k",
+                "a.v = b.s AND b.d = a.d AND a.k = b.k")) {
             checkBoth("a.i, b.i, b.ts", "l a", "r b ON " + on + " AND " + SPAN);
         }
     }
 
-    /// Every way to bound the right's time: both ends in either order, one end, an instant, the sides turned round,
-    /// several terms together, constants, and conditions beside the span.
+    /// Each key by its own rule for NULL, alone and beside others, and ends that may come in either order: for the
+    /// left read first and the right, on the calling thread and on a pool.
+    @ParameterizedTest
+    @ValueSource(strings = {" JOIN ", " LEFT JOIN "})
+    void everyKeyByItsRuleForNull(final String word) {
+        for (final String keys : List.of("a.s = b.s", "b.k = a.k", "a.v = b.v", "a.d = b.d", "a.s = b.v", "a.f = b.f",
+                "a.s = b.s AND a.k = b.k")) {
+            for (final String right : List.of("r", "few")) {
+                final Plan.Join join = join("SELECT a.i, b.i FROM (SELECT * FROM l WHERE i % 3 < 2) a"
+                        + word + right + " b ON " + keys + " AND " + TURNED);
+                final int terms = keys.contains(" AND ") ? 2 : 1;
+                for (int nullMatches = 1; nullMatches < 1 << terms; nullMatches++) {
+                    final Plan.Join named = named(join, nullMatches, (nullMatches & 1) != 0);
+                    final ParallelRows.Answer want =
+                            ParallelRows.drain(SerialPlans.open(JoinTerms.spelledOut(named), store, NOW));
+                    assertThat(want.rows() > 0 || "few".equals(right)).isTrue();
+                    for (final int threads : new int[] {0, 3}) {
+                        assertThat(byKeyAndSpan(named, threads, "r".equals(right)).differenceFrom(want, false))
+                                .as("%s %s pool=%d", right, named.on(), threads).isNull();
+                    }
+                }
+            }
+        }
+    }
+
+    /// A right with NULL keys only bounds the scan of the left to its NULL keys: they pair when NULL matches NULL, and
+    /// when it matches nothing no row does.
+    @Test
+    void aRightOfNullKeys() {
+        final Plan.Join join = join("SELECT a.i, b.i FROM (SELECT * FROM many WHERE d IS NOT NULL) a JOIN"
+                + " (SELECT * FROM r WHERE k IS NULL) b ON a.k = b.k AND b.ts BETWEEN dateadd('m', -1, a.ts) AND a.ts");
+        assertThat(byKeyAndSpan(join, 3, false).rows()).isZero();
+        final Plan.Join named = named(join, 1, false);
+        final ParallelRows.Answer want = byKeyAndSpan(named, 0, false);
+        assertThat(want.rows()).isPositive();
+        // the left's NULL keys alone, paired by their times
+        final Plan.Join byTime = join("SELECT a.i, b.i FROM (SELECT * FROM many WHERE d IS NOT NULL AND k IS NULL) a"
+                + " JOIN (SELECT * FROM r WHERE k IS NULL) b ON b.ts BETWEEN dateadd('m', -1, a.ts) AND a.ts");
+        assertThat(want.differenceFrom(ParallelRows.drain(SerialPlans.open(byTime, store, NOW)), false)).isNull();
+    }
+
+    /// `join` by another name for each equality whose bit in `nullMatches` is set, by which NULL matches NULL, and for
+    /// its `between` when `symmetric`, by which its ends come in either order.
+    private static Plan.Join named(final Plan.Join join, final int nullMatches, final boolean symmetric) {
+        final List<Bound> terms = new ArrayList<>();
+        Bound.conjuncts(join.on(), terms);
+        int key = 0;
+        for (int t = 0; t < terms.size(); t++) {
+            final Bound.Call term = (Bound.Call) terms.get(t);
+            if ("=".equals(term.function()) && (nullMatches >> key++ & 1) != 0) {
+                terms.set(t, JoinTerms.nullMatching(term));
+            } else if (symmetric && "between".equals(term.function())) {
+                terms.set(t, new Bound.Call("between_symmetric", term.args(), CdbType.BOOLEAN));
+            }
+        }
+        return new Plan.Join(join.left(), join.right(), join.kind(), Bound.and(terms), join.rightTimestamp(),
+                join.fields());
+    }
+
+    /// The rows of `join` run by key and span, its left read first when `leftFirst`.
+    private static ParallelRows.Answer byKeyAndSpan(final Plan.Join join, final int threads, final boolean leftFirst) {
+        try (final QueryPool pool = QueryPool.of(threads)) {
+            final QueryContext ctx = new QueryContext(null, pool);
+            final FrameSource left = FrameSource.of(join.left(), store, NOW, ColumnUse.of(join), ctx);
+            final FrameSource right = FrameSource.of(join.right(), store, NOW, ColumnUse.of(join), ctx);
+            final SpanJoinCursor cursor =
+                    new SpanJoinCursor(new ExchangeCursor(left), right, join, KeySpan.of(join), NOW, ctx);
+            final ParallelRows.Answer answer = ParallelRows.drain(cursor);
+            assertThat(cursor.ranInstead()).isFalse();
+            assertThat(cursor.readLeftFirst()).isEqualTo(leftFirst);
+            return answer;
+        }
+    }
+
+    /// Every way to bound the right's time: both ends, in the wrong order for all left rows or for some, one end,
+    /// an instant, the sides turned round, several terms together, constants, and conditions beside the span.
     @Test
     void everySpan() {
         for (final String span : List.of(
                 "b.ts BETWEEN a.ts AND dateadd('m', -10, a.ts)",
+                TURNED,
                 "b.ts >= dateadd('h', -1, a.ts) AND b.ts <= a.ts",
                 "b.ts > dateadd('h', -1, a.ts) AND b.ts < a.ts",
                 "dateadd('h', -1, a.ts) < b.ts AND a.ts >= b.ts",
@@ -355,7 +440,8 @@ class SpanJoinTest {
         final String sql = "SELECT a.i, b.i, b.v FROM (SELECT * FROM l WHERE i < 20) a JOIN many b ON a.s = b.s AND "
                 + SPAN;
         final Plan plan = ParallelRows.plan(store, sql, NOW);
-        final ParallelRows.Answer want = ParallelRows.drain(SerialPlans.open(plan, store, NOW));
+        final ParallelRows.Answer want =
+                ParallelRows.drain(SerialPlans.open(JoinTerms.spelledOut(plan), store, NOW));
         QueryMemory.scoped(new QueryMemory.Budget(1L << 20), () -> {
             assertThat(answer(plan, 3).differenceFrom(want, false)).isNull();
             assertThat(QueryMemory.current().heldBytes()).isZero();
@@ -429,6 +515,9 @@ class SpanJoinTest {
             final double d = random.nextInt(8);
             row.doubleColumn("d", d == 0.0 && random.nextBoolean() ? -0.0 : d);
         }
+        if (!random.percent(5)) {
+            row.booleanColumn("f", random.nextBoolean());
+        }
         return row;
     }
 
@@ -459,11 +548,13 @@ class SpanJoinTest {
         checkAgainst(sql, sql);
     }
 
-    /// The query at every pool size against what `reference` answers on one thread, without the join under test.
+    /// The query at every pool size against what `reference` answers on one thread, without the join under test: with
+    /// its conditions spelled out when the query runs by key and span, whose answer for a NULL is its own.
     private static void checkAgainst(final String sql, final String reference) {
         final Plan plan = ParallelRows.plan(store, sql, NOW);
-        final ParallelRows.Answer want =
-                ParallelRows.drain(SerialPlans.open(ParallelRows.plan(store, reference, NOW), store, NOW));
+        final Plan asked = ParallelRows.plan(store, reference, NOW);
+        final ParallelRows.Answer want = ParallelRows.drain(SerialPlans.open(
+                Executor.explain(plan, store, NOW).contains(NOTE) ? JoinTerms.spelledOut(asked) : asked, store, NOW));
         for (final int threads : POOLS) {
             assertThat(answer(plan, threads).differenceFrom(want, false)).as("%s pool=%d", sql, threads).isNull();
         }

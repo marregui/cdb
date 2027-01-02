@@ -169,7 +169,7 @@ final class Times {
             return value;
         }
         if (mode == NanoBound.EXACT) {
-            throw new CdbException("cannot parse timestamp out of nanosecond range [value=" + text + ", min="
+            throw CdbException.timeOutOfRange("cannot parse timestamp out of nanosecond range [value=" + text + ", min="
                     + Timestamps.NANOS_RANGE_MIN_MICROS + ", max=" + Timestamps.NANOS_RANGE_MAX_MICROS + ']', pos);
         }
         if (mode == NanoBound.SATURATE) {
@@ -224,31 +224,35 @@ final class Times {
 
     /**
      * {@code dateadd(unit, amount, micros)}: units {@code y M w d h m s T u}, years and months on the calendar, as
-     * QuestDB's {@code dateadd}; a year or month past the calendar's range is refused.
+     * QuestDB's {@code dateadd}; a result past the range is refused.
      */
     static long dateadd(final String unit, final long amount, final long micros, final int pos) {
-        if (calendarUnit(unit)) {
-            try {
+        try {
+            if (calendarUnit(unit)) {
                 final ZonedDateTime at = "y".equals(unit) ? zoned(micros).plusYears(amount)
                         : zoned(micros).plusMonths(amount);
-                return micros(at) + Math.floorMod(micros, MICROS_PER_SECOND);
-            } catch (final DateTimeException _) {
-                throw new CdbException("cannot add out of range [unit=" + unit + ", amount=" + amount + ']', pos);
+                return Math.addExact(Math.multiplyExact(at.toEpochSecond(), MICROS_PER_SECOND),
+                        Math.floorMod(micros, MICROS_PER_SECOND));
             }
+            return Math.addExact(micros, Math.multiplyExact(amount, switch (unit) {
+                case "w" -> TimeUnit.DAYS.toMicros(7);
+                case "d" -> TimeUnit.DAYS.toMicros(1);
+                case "h" -> TimeUnit.HOURS.toMicros(1);
+                case "m" -> TimeUnit.MINUTES.toMicros(1);
+                case "s" -> MICROS_PER_SECOND;
+                case "T" -> 1_000L;
+                case "u" -> 1L;
+                default -> throw new CdbException("cannot add unknown unit [unit=" + unit + ']', pos);
+            }));
+        } catch (final DateTimeException | ArithmeticException e) {
+            final CdbException failure = CdbException.timeOutOfRange(
+                    "cannot add out of range [unit=" + unit + ", amount=" + amount + ']', pos);
+            failure.initCause(e);
+            throw failure;
         }
-        return switch (unit) {
-            case "w" -> micros + amount * TimeUnit.DAYS.toMicros(7);
-            case "d" -> micros + amount * TimeUnit.DAYS.toMicros(1);
-            case "h" -> micros + amount * TimeUnit.HOURS.toMicros(1);
-            case "m" -> micros + amount * TimeUnit.MINUTES.toMicros(1);
-            case "s" -> micros + amount * MICROS_PER_SECOND;
-            case "T" -> micros + amount * 1_000L;
-            case "u" -> micros + amount;
-            default -> throw new CdbException("cannot add unknown unit [unit=" + unit + ']', pos);
-        };
     }
 
-    /** True for the {@link #dateadd} units that move on the calendar, years and months, and can be refused. */
+    /** True for the {@link #dateadd} units that move on the calendar, years and months. */
     static boolean calendarUnit(final String unit) {
         return "y".equals(unit) || "M".equals(unit);
     }

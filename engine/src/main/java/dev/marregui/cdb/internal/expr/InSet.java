@@ -14,9 +14,10 @@ import dev.marregui.cdb.internal.vector.Vector;
 
 /**
  * The values of an IN subquery, read once into a set in the type its operand meets them in ({@link Cast#common}), so
- * that {@code in_query} answers as {@code in} over the same values written out: a NULL operand is in the set only when
- * the set holds a NULL, as two NULLs compare equal; doubles are equal by value, so -0.0 is 0.0; texts are equal by
- * their characters, a SYMBOL's and a VARCHAR's alike; JSON values are equal by value, held as their
+ * that {@code in_query} answers as {@code in} over the same values written out, with PostgreSQL's NULL rules: true for
+ * a value in the set, NULL for a NULL operand and for a value that is not in a set that holds a NULL, else false. A
+ * subquery without rows gives false for every operand, NULL included. Doubles are equal by value, so -0.0 is 0.0;
+ * texts are equal by their characters, a SYMBOL's and a VARCHAR's alike; JSON values are equal by value, held as their
  * {@link JsonKeys}. Not changed once read, so the functions compiled over it on several threads share it.
  */
 public final class InSet {
@@ -130,11 +131,17 @@ public final class InSet {
         final Vector out = Vector.of(CdbType.BOOLEAN, Page.CAPACITY);
         final JsonKeys keys = domain == CdbType.JSON ? new JsonKeys() : null;
         final TextAnswers answers = new TextAnswers();
+        final byte ofNull = size == 0 ? 0 : Vector.NULL_BOOLEAN;
+        final byte notIn = nullListed ? Vector.NULL_BOOLEAN : 0;
         return page -> {
             final Vector v = x.eval(page);
             for (int i = 0, n = page.size; i < n; i++) {
-                final boolean json = keys != null && !v.isNull(i);
-                out.setBoolean(i, json ? texts.contains(keys.of(v, i)) : contains(v, i, answers));
+                if (v.isNull(i)) {
+                    out.setBits(i, ofNull);
+                } else {
+                    final boolean in = keys != null ? texts.contains(keys.of(v, i)) : contains(v, i, answers);
+                    out.setBits(i, in ? 1 : notIn);
+                }
             }
             return out;
         };
@@ -159,10 +166,8 @@ public final class InSet {
         return d == 0.0 ? 0.0 : d;
     }
 
+    /** Whether the non-NULL value {@code i} of {@code v}, which is no JSON, is in the set. */
     private boolean contains(final Vector v, final int i, final TextAnswers answers) {
-        if (v.isNull(i)) {
-            return nullListed;
-        }
         if (domain.isText()) {
             return answers.of(v, i);
         }

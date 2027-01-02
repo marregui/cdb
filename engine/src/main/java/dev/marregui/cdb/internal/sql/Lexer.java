@@ -200,9 +200,10 @@ final class Lexer {
     }
 
     /**
-     * Digits with an optional fraction and exponent; an exponent needs a digit after its {@code e} and sign. Digits
-     * alone may end in QuestDB's LONG suffix {@code L} or {@code l}, which the token's text leaves out; the suffix
-     * after a fraction or an exponent, or followed by a letter or digit, is an error.
+     * Digits with an optional fraction and exponent, and {@code _} between two digits, which the token's text leaves
+     * out; an {@code e} with no digit after it and its sign, and any other {@code _}, are errors. Digits alone may
+     * end in QuestDB's LONG suffix {@code L} or {@code l}, which the token's text leaves out; the suffix after a
+     * fraction or an exponent, or followed by a letter or digit, is an error.
      */
     private Token number() {
         final int start = offset;
@@ -217,31 +218,47 @@ final class Lexer {
             if (exponent < sql.length() && (sql.charAt(exponent) == '+' || sql.charAt(exponent) == '-')) {
                 exponent++;
             }
-            if (exponent < sql.length() && isDigit(sql.charAt(exponent))) {
+            if (exponent == sql.length() || !isDigit(sql.charAt(exponent))) {
                 offset = exponent;
-                skipDigits();
+                throw invalidNumber(start);
             }
+            offset = exponent;
+            skipDigits();
+        }
+        if (offset < sql.length() && sql.charAt(offset) == '_') {
+            throw invalidNumber(start);
         }
         if (offset < sql.length() && (sql.charAt(offset) == 'L' || sql.charAt(offset) == 'l')) {
             final int suffix = offset;
             offset++;
             if (suffix != digitsEnd || offset < sql.length() && isIdentifierPart(sql.charAt(offset))) {
-                while (offset < sql.length() && isIdentifierPart(sql.charAt(offset))) {
-                    offset++;
-                }
-                final int parameterEnd = Parser.DESCRIBE_PARAMETER_END.isBound()
-                        ? Parser.DESCRIBE_PARAMETER_END.get().applyAsInt(start) : -1;
-                final int position = parameterEnd >= 0 && parameterEnd < offset ? parameterEnd : start;
-                throw new CdbException("invalid number [number=" + sql.substring(start, offset) + ", position="
-                        + position + "]", position);
+                throw invalidNumber(start);
             }
-            return new Token(Kind.NUMBER, sql.substring(start, suffix), start, offset);
+            return new Token(Kind.NUMBER, digits(start, suffix), start, offset);
         }
-        return new Token(Kind.NUMBER, sql.substring(start, offset), start, offset);
+        return new Token(Kind.NUMBER, digits(start, offset), start, offset);
     }
 
+    /** The error of a number that starts at {@code start} and goes on, read to the end of its last word. */
+    private CdbException invalidNumber(final int start) {
+        while (offset < sql.length() && isIdentifierPart(sql.charAt(offset))) {
+            offset++;
+        }
+        final int parameterEnd = Parser.DESCRIBE_PARAMETER_END.isBound()
+                ? Parser.DESCRIBE_PARAMETER_END.get().applyAsInt(start) : -1;
+        final int position = parameterEnd >= 0 && parameterEnd < offset ? parameterEnd : start;
+        return new CdbException("invalid number [number=" + sql.substring(start, offset) + ", position="
+                + position + "]", position);
+    }
+
+    private String digits(final int from, final int to) {
+        return sql.substring(from, to).replace("_", "");
+    }
+
+    /** Skips digits, and each {@code _} that stands between two. */
     private void skipDigits() {
-        while (offset < sql.length() && isDigit(sql.charAt(offset))) {
+        while (offset < sql.length() && (isDigit(sql.charAt(offset)) || sql.charAt(offset) == '_'
+                && isDigit(sql.charAt(offset - 1)) && offset + 1 < sql.length() && isDigit(sql.charAt(offset + 1)))) {
             offset++;
         }
     }

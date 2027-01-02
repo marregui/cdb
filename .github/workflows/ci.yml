@@ -123,6 +123,7 @@ jobs:
       - run: python -I tools/bench/test_rivals.py
       - run: python -I tools/mutate/test_mutate.py
       - run: python -I tools/coverage/test_coverage.py
+      - run: python -I tools/postgres/test_answers.py
       - run: python -I tools/docs/test_links.py
       - run: python -I tools/docs/links.py
       - run: python -I tools/docs/test_tutorial.py

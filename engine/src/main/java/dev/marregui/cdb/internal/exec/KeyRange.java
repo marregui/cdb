@@ -49,7 +49,7 @@ final class KeyRange {
     }
 
     /**
-     * Narrows {@code bound}, on the left's key, to the range. A NULL key still comes through, as NULL matches NULL;
+     * Narrows {@code bound}, on the left's key, to the range. A NULL key still comes through, as some joins match it;
      * from an empty range no other key does.
      */
     void narrow(final RuntimeBound bound) {

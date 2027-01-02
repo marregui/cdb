@@ -82,13 +82,17 @@ class TimesTest {
                 .isInstanceOf(CdbException.class);
     }
 
-    /// A year or month added past the calendar's range is a user error, not a JDK exception.
+    /// A step past the calendar's range, or past that of an instant, is a user error, not a JDK exception.
     @Test
     void aDateaddPastTheCalendarIsRefused() {
         assertThat(Times.dateadd("M", 1, micros("2026-01-31T10:00:00.5Z"), 0))
                 .isEqualTo(micros("2026-02-28T10:00:00.5Z"));
         assertThatThrownBy(() -> Times.dateadd("y", 1_000_000_000L, 0L, 7)).isInstanceOf(CdbException.class);
         assertThatThrownBy(() -> Times.dateadd("M", Long.MAX_VALUE, 0L, 7)).isInstanceOf(CdbException.class);
+        assertRefused(() -> Times.dateadd("y", 300_000L, 0L, 7), "cannot add out of range [unit=y, amount=300000]");
+        assertRefused(() -> Times.dateadd("d", Long.MAX_VALUE, 0L, 7),
+                "cannot add out of range [unit=d, amount=9223372036854775807]");
+        assertRefused(() -> Times.dateadd("u", 1L, Long.MAX_VALUE, 7), "cannot add out of range [unit=u, amount=1]");
     }
 
     /// The units of a fixed length add their length; a name that is no unit is refused.

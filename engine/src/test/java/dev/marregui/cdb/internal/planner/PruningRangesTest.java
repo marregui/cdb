@@ -59,6 +59,72 @@ class PruningRangesTest {
         assertThat(many.to()).hasSize(1_001).startsWith(-1L, 9L, 19L).endsWith(Long.MAX_VALUE);
     }
 
+    /// Reversed bounds of BETWEEN leave an empty range, and not at the last instant, which the open end would hold,
+    /// whatever narrows it before or after; SYMMETRIC takes the same bounds in order. Either way the range answers
+    /// the condition alone.
+    @Test
+    void reversedBoundsAreAnEmptyRange() {
+        final Bound reversed = between("between", 9L, 3L);
+        final Bound symmetric = between("between_symmetric", 9L, 3L);
+        assertThat(narrowed(reversed)).containsExactly(0L, 0L);
+        assertThat(narrowed(between("between", Long.MAX_VALUE, 3L))).containsExactly(0L, 0L);
+        for (final Bound other : List.of(compare(">=", 5L), compare("<", -5L), symmetric)) {
+            for (final Bound both : List.of(call("and", reversed, other), call("and", other, reversed))) {
+                final long[] range = narrowed(both);
+                assertThat(range[0]).as("%s", both).isGreaterThanOrEqualTo(range[1]).isLessThan(Long.MAX_VALUE);
+            }
+        }
+        assertThat(narrowed(symmetric)).containsExactly(3L, 10L);
+        assertThat(narrowed(between("between", 3L, 9L))).containsExactly(3L, 10L);
+        assertThat(narrowed(between("between", 9L, 9L))).containsExactly(9L, 10L);
+        assertThat(ranges(reversed).from()).isEmpty();
+        for (final Bound one : List.of(reversed, symmetric)) {
+            assertThat(Pruning.held(one, 0, CdbType.TIMESTAMP)).as("%s", one).isTrue();
+            assertThat(Pruning.exact(one, 0, CdbType.TIMESTAMP, 0L, new long[2])).as("%s", one).isTrue();
+        }
+    }
+
+    /// IS DISTINCT FROM and its negation hold for a NULL as well, so they are no comparison: they narrow nothing and
+    /// are no range.
+    @Test
+    void distinctFromIsNoRange() {
+        for (final String function : List.of("distinct_from", "not_distinct_from")) {
+            final Bound term = compare(function, 5L);
+            assertThat(narrowed(term)).as(function).containsExactly(Long.MIN_VALUE, Long.MAX_VALUE);
+            assertThat(Pruning.ranges(term, 0, CdbType.TIMESTAMP, 0L)).as(function).isNull();
+            assertThat(Pruning.held(term, 0, CdbType.TIMESTAMP)).as(function).isFalse();
+            assertThat(Pruning.exact(term, 0, CdbType.TIMESTAMP, 0L, new long[2])).as(function).isFalse();
+        }
+    }
+
+    /// A bound computed past either end of time narrows nothing, so that the filter is left to refuse it; one that
+    /// stays in range narrows.
+    @Test
+    void aBoundPastTheEndOfTimeNarrowsNothing() {
+        assertThat(narrowed(call(">", TS, moved("+", Long.MAX_VALUE - 1, 5L))))
+                .containsExactly(Long.MIN_VALUE, Long.MAX_VALUE);
+        assertThat(narrowed(call("<", TS, moved("-", Long.MIN_VALUE + 2, 5L))))
+                .containsExactly(Long.MIN_VALUE, Long.MAX_VALUE);
+        assertThat(narrowed(call(">=", TS, moved("+", 10L, 5L)))).containsExactly(15L, Long.MAX_VALUE);
+        assertThat(narrowed(call("<", TS, moved("-", 10L, 5L)))).containsExactly(Long.MIN_VALUE, 5L);
+    }
+
+    private static Bound moved(final String function, final long instant, final long by) {
+        return new Bound.Call(function, List.of(new Bound.Constant(instant, CdbType.TIMESTAMP),
+                new Bound.Constant(by, CdbType.LONG)), CdbType.TIMESTAMP);
+    }
+
+    private static Bound between(final String function, final long low, final long high) {
+        return call(function, TS, new Bound.Constant(low, CdbType.TIMESTAMP),
+                new Bound.Constant(high, CdbType.TIMESTAMP));
+    }
+
+    private static long[] narrowed(final Bound where) {
+        final long[] range = {Long.MIN_VALUE, Long.MAX_VALUE};
+        Pruning.narrow(range, where, 0, CdbType.TIMESTAMP, 0L);
+        return range;
+    }
+
     private static Plan.TimeRanges ranges(final Bound where) {
         return assertTimeoutPreemptively(Duration.ofSeconds(30),
                 () -> Pruning.ranges(where, 0, CdbType.TIMESTAMP, 0L));
@@ -81,7 +147,7 @@ class PruningRangesTest {
             return new Bound.Call("in", args, CdbType.BOOLEAN);
         }
         if (kind == 3) {
-            return call("between", TS, instant(random), instant(random));
+            return call(random.nextBoolean() ? "between" : "between_symmetric", TS, instant(random), instant(random));
         }
         final String op = COMPARISONS[random.nextInt(COMPARISONS.length)];
         return random.nextBoolean() ? call(op, TS, instant(random)) : call(op, instant(random), TS);
@@ -141,6 +207,10 @@ class PruningRangesTest {
     private static void leaf(final List<long[]> out, final Bound.Call call) {
         final List<Bound> args = call.args();
         if ("between".equals(call.function())) {
+            add(out, value(args.get(1)), value(args.get(2)));
+            return;
+        }
+        if ("between_symmetric".equals(call.function())) {
             final long one = value(args.get(1));
             final long other = value(args.get(2));
             add(out, Math.min(one, other), Math.max(one, other));

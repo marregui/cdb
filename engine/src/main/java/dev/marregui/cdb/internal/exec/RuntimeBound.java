@@ -71,6 +71,15 @@ final class RuntimeBound {
         }
     }
 
+    /** Leaves out every value: the rows whose column is NULL stay, and with a DOUBLE or the largest long no other. */
+    void narrowToNulls() {
+        if (type == CdbType.DOUBLE) {
+            narrow(Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY);
+        } else {
+            narrow(Long.MAX_VALUE, Long.MIN_VALUE);
+        }
+    }
+
     /**
      * Refines the {@code count} rows {@code sel} holds of the {@code n} from {@code from}, as
      * {@link PartitionReader#refineLong}: a count of {@code n} offers the whole chunk and {@code sel} is not read.

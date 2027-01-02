@@ -66,30 +66,35 @@ expression again for each frame.
 
 ### 2.3 NULL goes through
 
-A NULL argument gives a NULL answer. The main exceptions are `coalesce`, `is null`, `length` (which answers −1), `like`,
-`between`, the comparisons, and `concat`, which reads NULL as an empty text or as no bytes.
+A NULL argument gives a NULL answer. The main exceptions are `coalesce`, `is null`, `is distinct from`, and `concat`,
+which leaves a NULL out. `||` gives NULL.
 
-Arithmetic on numbers and times does not fail on a row. A division by zero gives NULL. A LONG that grows past its range
-wraps around, as in Java. Adding to a TIMESTAMP_NS past its range gives NULL.
+A division by zero gives NULL. Arithmetic on LONGs and times fails on a result past the type's range, with an error
+that names the operation and its operands. `Arithmetic` adds a page in one short loop that also gathers whether any
+operand was NULL or large. Only such a page is computed again with a test on each row.
 
 `and`, `or` and `not` know three values. `not` of NULL is NULL. `and` is false when one side is false, `or` is true when
 one side is true, whatever the other is; otherwise a NULL on either side makes the answer NULL. `Logic` works on the two
 bits of a BOOLEAN's byte ([vector](vector.md), 2.1). A filter, a join's `ON` and a `case` take a row only when the
 condition is true.
 
-A comparison never gives NULL. With a missing value it picks true or false, as the next section says. So `alarm != true`
-is true where `alarm` is NULL, and `not alarm` is NULL there.
+A comparison with a NULL gives NULL, as the next section says. So `alarm != true` is NULL where `alarm` is NULL, and so
+is `not alarm`.
 
-`case` and `coalesce` evaluate every branch for the whole page and then pick one per row. So a `case` does not protect
-a branch from a row it would not choose: a branch that fails on that row fails the statement.
+`case`, `coalesce`, `and` and `or` evaluate every operand for the whole page and then pick one per row. When an operand
+fails, as by a number past its range or a text that is no JSON, `LazyRows` computes the page again row by row and asks
+only for what each row needs, from left to right. So a `case` protects a branch from an error in a row it does not
+choose. A constant that cannot be read fails the statement wherever it stands, as it is read before the first row.
 
 ### 2.4 Comparing
 
 ![Six comparisons against NULL as a truth table, and sym = 'ETH' answered by comparing dictionary keys](../images/pkg-expr-compare.svg)
 
-`Comparison` finds for each row an order, −1, 0 or 1, or a code for NULL, and a table turns it into true or false. Two
-NULLs are equal, unlike in standard SQL. One NULL against a value is only `!=`. `between` is false as soon as any of its
-three values is NULL, and it swaps its bounds when they come in the wrong order.
+`Comparison` finds for each row an order, −1, 0 or 1, or a code for NULL, and a table turns it into true, false or NULL.
+A NULL on either side makes the answer NULL. `is distinct from` and `is not distinct from` have tables without a NULL:
+two NULLs are not distinct, a NULL and a value are. `between` is `>=` the first bound `and` `<=` the second, so bounds
+in the wrong order hold nothing; `between symmetric` swaps them. The rules as SQL sees them are in [the SQL
+guide](../cdb-sql.md#42-null-the-missing-value).
 
 Most filters compare a column with a constant, and four shortcuts serve them:
 
@@ -164,6 +169,9 @@ Every entry of the registry carries two flags. The planner believes them without
 | `rowLocal` | the answer depends only on the row and the statement, not on other rows or on chance | the rows are split into frames, and a `timestamp_sequence` starts again in each |
 | `cannotFail` | no row can make the function fail | a filter is moved below a join and fails on a row the query would never have reached |
 
+Arithmetic on LONGs and timestamps counts as `cannotFail`, although it fails out of range. So an overflow may be raised
+for a row that another condition would have dropped in a join or below it.
+
 A wrongly false `cannotFail` costs only speed. A wrongly false `rowLocal` also has the function refused in a subquery
 per row. `Functions.splittable` applies the first flag to a whole expression, and an aggregate counts as splittable,
 because its operator merges the parts.
@@ -196,8 +204,10 @@ There is no lock in this package.
 | `Aggregate` | The aggregates: each entry holds the name, the type rule and when the aggregate can fail. |
 | `Signatures` | The type rules: operators, window functions, casts, and the common type of branches. |
 | `Cast` | Conversion between types: `exact`, `coerce`, `operand`, and `common`, the type two operands meet in. |
-| `Comparison` | `=`, `!=`, `<`, `<=`, `>`, `>=`, `between` and `in` with a list, NULL included. |
+| `Comparison` | `=`, `!=`, `<`, `<=`, `>`, `>=`, `is distinct from`, `between` and `in` with a list, NULL included. |
 | `Logic` | `and`, `or`, `not`, `is null`, `case`, `coalesce`. |
+| `LazyRows` | Computes a page row by row after an error, asking only for the operands a row needs. |
+| `OutOfRange` | The error of a result past the range of its type. |
 | `Arithmetic` | `+ - * / %`, negation, `abs`, `round`, `floor`, `ceil`. |
 | `Like` | `like` and `ilike`. |
 | `TextFns` | `concat`, `substring`, `split_part`, `length`, `upper`, `lower`, `to_str` and their relatives. |

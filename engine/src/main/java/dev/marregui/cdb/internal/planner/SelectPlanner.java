@@ -92,7 +92,8 @@ final class SelectPlanner {
      * terms that read one side only run on that side. Its IN subqueries are planned with it.
      */
     private Rel where(final Rel in) {
-        final Bound predicate = new Binder(in, null, planner, ctes).bindValue(select.where());
+        final Bound predicate = NullAsFalse.condition(
+                new Binder(in, null, planner, ctes).bindCondition(select.where()));
         if (predicate.type() != CdbType.BOOLEAN) {
             throw new CdbException("cannot filter by non-boolean condition [type=" + predicate.type() + ']',
                     select.pos());
@@ -132,7 +133,7 @@ final class SelectPlanner {
     private static Stage having(final Stage stage, final Ast.Expr expr) {
         final Rel grouped = stage.rel();
         final Binder binder = new Binder(grouped, stage.hook());
-        final Bound predicate = stage.bound(() -> Binder.typed(binder.bind(expr), CdbType.BOOLEAN));
+        final Bound predicate = NullAsFalse.condition(stage.bound(() -> binder.bindCondition(expr)));
         if (predicate.type() != CdbType.BOOLEAN) {
             throw new CdbException("cannot filter by non-boolean HAVING condition [type=" + predicate.type() + ']',
                     expr.pos());
@@ -313,6 +314,10 @@ final class SelectPlanner {
             }
             return items.get((int) (n - 1)).expr();
         }
+        if (g instanceof Ast.Literal(final String text, final int pos) && !NullAsFalse.keeps()) {
+            throw new CdbException("cannot group by a text constant; name a column, or give its position [text=" + text
+                    + ']', pos);
+        }
         if (g instanceof Ast.Ident(final List<String> parts, final int _) && parts.size() == 1) {
             for (final Item i : items) {
                 if (i.aliased() && i.name().equalsIgnoreCase(parts.getFirst())) {
@@ -396,7 +401,7 @@ final class SelectPlanner {
         final List<Field> fields = new ArrayList<>(in.plan().fields());
         final List<Rel.Col> cols = new ArrayList<>(in.cols());
         for (final Ast.Call c : calls) {
-            final String text = Names.text(c, true);
+            final String text = windowText(c);
             if (texts.contains(text)) {
                 continue;
             }
@@ -424,17 +429,26 @@ final class SelectPlanner {
             }
             final List<Plan.SortKey> order = new ArrayList<>();
             for (final Ast.OrderItem o : c.over().orderBy()) {
-                if (!(binder.bindValue(o.expr()) instanceof Bound.Column(final int index, final CdbType key))) {
+                final Bound value = binder.bindValue(o.expr());
+                if (!(value instanceof Bound.Column(final int index, final CdbType key))) {
                     throw new CdbException("cannot order window by expression [function=" + c.name() + ']', c.pos());
                 }
                 Binder.refuseArray("order by", key, c.pos());
-                order.add(new Plan.SortKey(index, o.descending()));
+                order.add(Planner.sortKey(index, key, value, o));
             }
-            final CdbType type;
+            final CdbType common;
             try {
-                type = Signatures.windowType(c.name(), types);
+                common = Signatures.windowType(c.name(), types);
             } catch (final CdbException e) {
                 throw new CdbException(e.getMessage(), c.pos());
+            }
+            final boolean widened = args.size() == 3 && common != types.getFirst();
+            final CdbType type = widened && NullAsFalse.keeps() ? types.getFirst() : common;
+            if (widened && type == common) {
+                // the value that lag or lead shifts, in the type it has in common with its default
+                args.set(0, Binder.cast(args.getFirst(), type, c.pos()));
+            } else if (widened) {
+                args.set(2, NullAsFalse.whole(args.getLast()));
             }
             bound.add(new Bound.WindowCall(c.name(), List.copyOf(args), List.copyOf(partition), List.copyOf(order),
                     type));
@@ -447,12 +461,24 @@ final class SelectPlanner {
         final int width = in.width();
         final Function<Ast.Expr, Bound> hook = expr -> {
             if (expr instanceof Ast.Call c && WINDOW.test(c)) {
-                final int k = texts.indexOf(Names.text(c, true));
+                final int k = texts.indexOf(windowText(c));
                 return NullAsFalse.column(new Bound.Column(width + k, bound.get(k).type()));
             }
             return null;
         };
         return new Stage(out, hook, List.of());
+    }
+
+    /** The call's text, by which equal calls are one, with the place of NULLs where an order item chose it. */
+    private static String windowText(final Ast.Call c) {
+        final StringBuilder text = new StringBuilder(Names.text(c, true));
+        for (int i = 0; i < c.over().orderBy().size(); i++) {
+            final Ast.OrderItem o = c.over().orderBy().get(i);
+            if (o.nullsFirst() != o.descending()) {
+                text.append(" nulls moved ").append(i);
+            }
+        }
+        return text.toString();
     }
 
     /** The select list over the stage, then DISTINCT, ORDER BY and LIMIT, hidden sort columns dropped last. */
@@ -488,7 +514,7 @@ final class SelectPlanner {
                 }
             }
             Binder.refuseArray("order by", exprs.get(at).type(), select.pos());
-            sort.add(new Plan.SortKey(at, o.descending()));
+            sort.add(Planner.sortKey(at, exprs.get(at).type(), exprs.get(at), o));
         }
         if (select.distinct() && !hidden.isEmpty()) {
             throw new CdbException("cannot order DISTINCT rows by unselected expression", select.pos());
@@ -540,7 +566,7 @@ final class SelectPlanner {
         }
         final List<Rel.Col> cols = new ArrayList<>(names.size());
         for (int i = 0; i < names.size(); i++) {
-            cols.add(new Rel.Col(null, names.get(i), fields.get(i).type()));
+            cols.add(new Rel.Col(null, names.get(i), fields.get(i).type(), false, NullAsFalse.isPresent(exprs.get(i))));
         }
         return new Rel(plan, cols, timestamp);
     }
@@ -552,8 +578,8 @@ final class SelectPlanner {
     private Plan latestSample(final Plan plan, final Plan stage, final List<Bound> exprs) {
         if (!planner.scanShortcuts() || select.distinct() || select.limit() == null || select.limit().hi() != null
                 || !(stage instanceof final Plan.SampleBy s) || !s.keys().isEmpty() || !s.fill().isEmpty()
-                || !(plan instanceof Plan.Limit(final Plan.Sort order, final long _, final long limit))
-                || limit <= 0 || order.keys().size() != 1 || !order.keys().getFirst().descending()
+                || !(plan instanceof Plan.Limit(final Plan.Sort order, final long skipped, final long limit))
+                || order.limit() <= 0 || order.keys().size() != 1 || !order.keys().getFirst().descending()
                 || !(exprs.get(order.keys().getFirst().column()) instanceof Bound.Column(final int index,
                         final CdbType _)) || index != 0
                 || !Functions.rowLocal(exprs) || !Functions.neverFails(exprs)) {
@@ -562,7 +588,7 @@ final class SelectPlanner {
         final Plan sample = new Plan.SampleBy(s.child(), s.timestampColumn(), s.count(), s.unit(), s.keys(),
                 s.aggs(), s.fill(), s.fields(), limit);
         final Plan projected = projection(sample, exprs, order.child().fields());
-        return new Plan.Limit(new Plan.Sort(projected, order.keys(), order.limit()), 0, limit);
+        return new Plan.Limit(new Plan.Sort(projected, order.keys(), order.limit()), skipped, limit);
     }
 
     /**

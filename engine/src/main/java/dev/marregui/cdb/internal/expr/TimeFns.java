@@ -15,18 +15,30 @@ import dev.marregui.cdb.internal.vector.Vector;
  * m s T u} (T milliseconds, u microseconds); month steps clamp the day to the month's end; {@code datediff} is the
  * absolute difference, truncated. {@code timestamp_floor} takes an optional stride and {@code M y w d h m s T U},
  * aligned to the epoch; {@code date_trunc} takes the unit's name. For TIMESTAMP_NS only, all three also take
- * {@code n} (nanoseconds) and {@code date_trunc} takes {@code nanosecond}. A NULL operand gives NULL. Units are
- * constants.
+ * {@code n} (nanoseconds) and {@code date_trunc} takes {@code nanosecond}. A NULL operand gives NULL; a {@code dateadd}
+ * out of its type's range is an error. Units are constants.
  */
 final class TimeFns {
 
     /** The units {@code dateadd} takes, one character each. */
     static final String DATEADD_UNITS = "yMwdhmsTu";
 
+    // no two instants are more months apart: 2^64 microseconds at 30.436875 days a month
+    private static final long MAX_MONTHS = 7_014_648L;
+
     private TimeFns() {
     }
 
-    static VectorFn dateAdd(final List<Bound> args, final CdbType type, final long nowMicros) {
+    /**
+     * {@code dateadd}. Out of range it fails or, with {@code wraps}, answers as it did before it failed: a TIMESTAMP
+     * comes round and a TIMESTAMP_NS is NULL.
+     */
+    static VectorFn dateAdd(
+            final List<Bound> args,
+            final boolean wraps,
+            final CdbType type,
+            final long nowMicros
+    ) {
         final boolean nanos = type == CdbType.TIMESTAMP_NS;
         final char unit = unit(Functions.constantText(args.get(0), "dateadd"),
                 nanos ? DATEADD_UNITS + "n" : DATEADD_UNITS, "dateadd");
@@ -36,16 +48,22 @@ final class TimeFns {
         return page -> {
             final Vector amount = amounts.eval(page);
             final Vector times = timestamps.eval(page);
+            long left = 0L;
             for (int i = 0, n = page.size; i < n; i++) {
                 final long time = times.getLong(i);
                 final long count = amount.getLong(i);
                 if (count == Vector.NULL_LONG || time == Vector.NULL_LONG) {
                     out.setLong(i, Vector.NULL_LONG);
-                } else if (nanos) {
-                    out.setLong(i, addNanos(unit, count, time));
                 } else {
-                    out.setLong(i, addMicros(unit, count, time));
+                    final long shifted = nanos ? addNanos(unit, count, time)
+                            : wraps ? addWrapping(unit, count, time) : addMicros(unit, count, time);
+                    out.setLong(i, shifted);
+                    // negative for NULL alone
+                    left |= shifted & -shifted;
                 }
+            }
+            if (left < 0L && !wraps) {
+                throw outOfRange(amount, times, out);
             }
             return out;
         };
@@ -171,19 +189,32 @@ final class TimeFns {
     }
 
     private static CdbException floorOverflow(final long stride, final char unit, final ArithmeticException cause) {
-        return new CdbException("cannot calculate timestamp_floor [stride=" + stride + unit + ']', cause);
+        final CdbException failure = CdbException.timeOutOfRange(
+                "cannot calculate timestamp_floor [stride=" + stride + unit + ']', -1);
+        failure.initCause(cause);
+        return failure;
     }
 
-    /** A TIMESTAMP shifted by {@code amount} units; overflow wraps, as LONG arithmetic does. */
+    /** A TIMESTAMP shifted by {@code amount} units; NULL when the result leaves the microsecond range. */
     private static long addMicros(final char unit, final long amount, final long micros) {
-        return switch (unit) {
-            case 'y' -> Civil.addMonths(micros, amount * 12);
-            case 'M' -> Civil.addMonths(micros, amount);
-            default -> micros + amount * fixedMicros(unit);
-        };
+        try {
+            if (unit != 'y' && unit != 'M') {
+                return Math.addExact(micros, Math.multiplyExact(amount, fixedMicros(unit)));
+            }
+            final long months = unit == 'y' ? Math.multiplyExact(amount, 12) : amount;
+            if (months < -MAX_MONTHS || months > MAX_MONTHS) {
+                return Vector.NULL_LONG;
+            }
+            final long shifted = Civil.addMonths(micros, months);
+            // a shift of at most the whole range that wrapped went the other way
+            return months < 0 ? shifted > micros ? Vector.NULL_LONG : shifted
+                    : shifted < micros ? Vector.NULL_LONG : shifted;
+        } catch (final ArithmeticException _) {
+            return Vector.NULL_LONG;
+        }
     }
 
-    /** A TIMESTAMP_NS shifted by {@code amount} units; NULL when the result leaves the nanosecond range (ADR 0020). */
+    /** A TIMESTAMP_NS shifted by {@code amount} units; NULL when the result leaves the nanosecond range. */
     private static long addNanos(final char unit, final long amount, final long nanos) {
         try {
             if (unit == 'n') {
@@ -205,6 +236,15 @@ final class TimeFns {
         } catch (final ArithmeticException _) {
             return Vector.NULL_LONG;
         }
+    }
+
+    // a TIMESTAMP shifted by amount units, which comes round past the range as LONG arithmetic did
+    private static long addWrapping(final char unit, final long amount, final long micros) {
+        return switch (unit) {
+            case 'y' -> Civil.addMonths(micros, amount * 12);
+            case 'M' -> Civil.addMonths(micros, amount);
+            default -> micros + amount * fixedMicros(unit);
+        };
     }
 
     private static long diffNanos(final char unit, final long leftNanos, final long rightNanos) {
@@ -261,5 +301,15 @@ final class TimeFns {
             throw new CdbException("unknown time unit [function=" + function + ", unit=" + unit + "]", -1);
         }
         return unit.charAt(0);
+    }
+
+    // the error of the first row whose shift gave NULL for operands that are not
+    private static CdbException outOfRange(final Vector amount, final Vector times, final Vector out) {
+        int i = 0;
+        while (out.getLong(i) != Vector.NULL_LONG || amount.getLong(i) == Vector.NULL_LONG
+                || times.getLong(i) == Vector.NULL_LONG) {
+            i++;
+        }
+        return OutOfRange.of(out.type, "dateadd", times.getLong(i), amount.getLong(i));
     }
 }

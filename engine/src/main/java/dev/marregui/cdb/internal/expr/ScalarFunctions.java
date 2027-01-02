@@ -27,9 +27,6 @@ import static java.util.Map.entry;
 /** Built-in scalar calls, with the type rules the binder uses and the factories the executor uses. */
 public final class ScalarFunctions {
 
-    private static final Definition CONCAT = new Definition(1, Integer.MAX_VALUE, ScalarFunctions::concat,
-            (call, now) -> call.type() == BINARY ? BinaryFns.concat(call.args(), now)
-                    : TextFns.concat(call.args(), call.type(), now), true, true);
     private static final Definition CEIL = new Definition(1, 1, ScalarFunctions::toDouble,
             (call, now) -> Arithmetic.floorOrCeil(call.args().getFirst(), true, call.type(), now), true, true);
     private static final Argument ARRAY = CdbType::isArray;
@@ -42,6 +39,8 @@ public final class ScalarFunctions {
     private static final Argument TEXT = CdbType::isText;
     private static final Argument TEXT_OR_BYTES = type -> type.isText() || type == BINARY;
     private static final Argument TIME = CdbType::isTimestamp;
+    // of a function no statement names: a plan is given one in place of an operator, to keep the operator's old answer
+    private static final TypeRule UNNAMED = (_, _) -> null;
     private static final Map<String, Definition> DEFINITIONS = Map.ofEntries(
             entry("abs", new Definition(1, 1, ScalarFunctions::numeric,
                     (call, now) -> Arithmetic.abs(call.args().getFirst(), call.type(), now), true, true)),
@@ -55,8 +54,8 @@ public final class ScalarFunctions {
             // SQL requires two arguments, but the vector factory also accepts a single pre-bound argument.
             entry("coalesce", new Definition(1, Integer.MAX_VALUE, ScalarFunctions::coalesce,
                     (call, now) -> Logic.coalesce(call.args(), call.type(), now), true, true)),
-            entry("concat", CONCAT),
-            entry("||", CONCAT),
+            entry("concat", concat(false)),
+            entry("||", concat(true)),
             entry("substring", fixedRowLocal(VARCHAR,
                     (call, now) -> TextFns.substring(call.args(), call.type(), now), false, TEXT, INTEGER, INTEGER)),
             entry("replace", fixedRowLocal(VARCHAR,
@@ -115,7 +114,8 @@ public final class ScalarFunctions {
             }, (call, now) -> TimeFns.now(call.type(), now), true, true)),
             // Whether dateadd can fail depends on its unit expression, which Functions.cannotFail inspects.
             entry("dateadd", fixedRowLocal(null,
-                    (call, now) -> TimeFns.dateAdd(call.args(), call.type(), now), false, TEXT, INTEGER, TIME)),
+                    (call, now) -> TimeFns.dateAdd(call.args(), false, call.type(), now), false, TEXT, INTEGER,
+                    TIME)),
             entry("datediff", fixedRowLocal(LONG,
                     (call, now) -> TimeFns.dateDiff(call.args(), call.type(), now), false, TEXT, TIME, TIME)),
             entry("timestamp_floor", fixedRowLocal(null,
@@ -143,7 +143,7 @@ public final class ScalarFunctions {
             entry("array_count", fixedRowLocal(LONG,
                     (call, now) -> ArrayFns.count(call.args().getFirst(), now), true, ARRAY)),
             entry("array_cum_sum", fixedRowLocal(null,
-                    (call, now) -> ArrayFns.cumulativeSum(call.args().getFirst(), now), true, ARRAY)),
+                    (call, now) -> ArrayFns.cumulativeSum(call.args().getFirst(), false, now), true, ARRAY)),
             entry("array_max", ofElement(
                     (call, now) -> ArrayFns.minMax(call.args().getFirst(), true, call.type(), now), ARRAY)),
             entry("array_min", ofElement(
@@ -151,22 +151,41 @@ public final class ScalarFunctions {
             entry("array_position", fixedRowLocal(LONG,
                     (call, now) -> ArrayFns.position(call.args(), now), true, ARRAY, NUMBER)),
             entry("array_sum", ofElement(
-                    (call, now) -> ArrayFns.sum(call.args().getFirst(), call.type(), now), ARRAY)),
+                    (call, now) -> ArrayFns.sum(call.args().getFirst(), false, call.type(), now), ARRAY)),
             // fails for a dimension other than 1
             entry("dim_length", fixedRowLocal(LONG,
                     (call, now) -> ArrayFns.dimensionLength(call.args(), now), false, ARRAY, INTEGER)),
             // fails for arrays of different lengths
             entry("dot_product", new Definition(2, 2, ScalarFunctions::dotProduct,
-                    (call, now) -> ArrayFns.dotProduct(call.args(), call.type(), now), true, false))
+                    (call, now) -> ArrayFns.dotProduct(call.args(), false, call.type(), now), true, false)),
+            // whether the first three, the shift and the cast can fail, Functions.cannotFail tells from their arguments
+            entry("wrapping_add", wrapping(Arithmetic.ADD)),
+            entry("wrapping_sub", wrapping(Arithmetic.SUB)),
+            entry("wrapping_mul", wrapping(Arithmetic.MUL)),
+            // no LONG but NULL leaves the range by its sign
+            entry("wrapping_neg", new Definition(1, 1, UNNAMED,
+                    (call, now) -> Arithmetic.negate(call.args().getFirst(), call.type(), now), true, true)),
+            entry("wrapping_dateadd", new Definition(3, 3, UNNAMED,
+                    (call, now) -> TimeFns.dateAdd(call.args(), true, call.type(), now), true, false)),
+            entry("wrapping_array_sum", new Definition(1, 1, UNNAMED,
+                    (call, now) -> ArrayFns.sum(call.args().getFirst(), true, call.type(), now), true, true)),
+            entry("wrapping_array_cum_sum", new Definition(1, 1, UNNAMED,
+                    (call, now) -> ArrayFns.cumulativeSum(call.args().getFirst(), true, now), true, true)),
+            entry("wrapping_dot_product", new Definition(2, 2, UNNAMED,
+                    (call, now) -> ArrayFns.dotProduct(call.args(), true, call.type(), now), true, false)),
+            entry("round_half_up", new Definition(1, 1, UNNAMED,
+                    (call, now) -> Arithmetic.roundHalfUp(call.args().getFirst(), call.type(), now), true, true)),
+            entry("truncating_cast", new Definition(1, 1, UNNAMED,
+                    (call, now) -> Cast.truncatingCast(call.args().getFirst(), call.type(), now), true, false))
     );
 
     private ScalarFunctions() {
     }
 
-    /** Returns null for a name outside the registry, and rejects invalid arguments for a registered name. */
+    /** Returns null for a name a statement cannot call, and rejects invalid arguments for a registered name. */
     public static CdbType returnType(final String name, final List<CdbType> args) {
         final Definition definition = get(name);
-        if (definition == null) {
+        if (definition == null || definition.type() == UNNAMED) {
             return null;
         }
         if (args.size() < definition.min() || args.size() > definition.max()) {
@@ -220,6 +239,13 @@ public final class ScalarFunctions {
             throw Signatures.mismatch(name, args);
         }
         return args.getFirst();
+    }
+
+    /** {@code ||} when {@code strict}, NULL for a NULL operand; else {@code concat}, which skips one. */
+    private static Definition concat(final boolean strict) {
+        return new Definition(1, Integer.MAX_VALUE, ScalarFunctions::concat,
+                (call, now) -> call.type() == BINARY ? BinaryFns.concat(call.args(), strict, now)
+                        : TextFns.concat(call.args(), strict, call.type(), now), true, true);
     }
 
     /** BINARY values join as bytes, and with nothing else: their text form joined to a text is no text form. */
@@ -340,6 +366,12 @@ public final class ScalarFunctions {
     private static CdbType toDouble(final String name, final List<CdbType> args) {
         numeric(name, args);
         return DOUBLE;
+    }
+
+    /** The arithmetic operator {@code op} with the result it gave before it failed out of range. */
+    private static Definition wrapping(final int op) {
+        return new Definition(2, 2, UNNAMED, (call, now) -> Arithmetic.binary(op | Arithmetic.WRAPS, call.args(),
+                call.type(), now), true, false);
     }
 
     /**

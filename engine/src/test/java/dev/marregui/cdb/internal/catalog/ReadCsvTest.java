@@ -85,7 +85,7 @@ class ReadCsvTest {
         assertThat(result.type(8)).isEqualTo(CdbType.VARCHAR);
     }
 
-    /// A missing BOOLEAN between true and false is NULL, which a comparison never finds and `!=` always does.
+    /// A missing BOOLEAN between true and false is NULL, which no comparison finds and `IS NOT TRUE` does.
     @Test
     void aMissingBooleanIsNull() throws IOException {
         write("b.csv", "id,ok\n1,true\n2,\n3,false\n4,\n");
@@ -94,7 +94,9 @@ class ReadCsvTest {
                 "4|null");
         assertThat(FileFixture.rows(cdb.run("SELECT id" + from + " WHERE ok IS NULL"))).containsExactly("2", "4");
         assertThat(FileFixture.rows(cdb.run("SELECT id" + from + " WHERE ok = false"))).containsExactly("3");
-        assertThat(FileFixture.rows(cdb.run("SELECT id" + from + " WHERE ok != true"))).containsExactly("2", "3", "4");
+        assertThat(FileFixture.rows(cdb.run("SELECT id" + from + " WHERE ok != true"))).containsExactly("3");
+        assertThat(FileFixture.rows(cdb.run("SELECT id" + from + " WHERE ok IS NOT TRUE")))
+                .containsExactly("2", "3", "4");
         assertThat(FileFixture.rows(cdb.run("SELECT count(ok)" + from))).containsExactly("2");
     }
 

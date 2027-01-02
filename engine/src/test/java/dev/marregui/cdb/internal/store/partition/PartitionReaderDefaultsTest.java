@@ -3,6 +3,7 @@ package dev.marregui.cdb.internal.store.partition;
 import org.junit.jupiter.api.Test;
 
 import dev.marregui.cdb.CdbType;
+import dev.marregui.cdb.internal.store.schema.Compare;
 import dev.marregui.cdb.internal.vector.Vector;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -49,6 +50,24 @@ class PartitionReaderDefaultsTest {
         final int[] some = {0, 3, 4, 0, 0};
         assertThat(withUuids.refineUuid(0, 1L, 5, some, 3, 1L, 4L)).isOne();
         assertThat(some[0]).isEqualTo(3);
+    }
+
+    /// A text filter keeps no NULL: not for `=`, nor for `!=`, which keeps the other values.
+    @Test
+    void refineTextKeepsNoNull() {
+        final PartitionReader texts = new Plain() {
+            @Override
+            public void texts(final int column, final long from, final int n, final String[] dst) {
+                super.texts(column, from, n, dst);
+                dst[1] = null;
+            }
+        };
+        final int[] sel = new int[ROWS];
+        assertThat(texts.refineText(0, 0L, ROWS, sel, ROWS, Compare.NE, "v3")).isEqualTo(4);
+        assertThat(sel).startsWith(0, 2, 4, 5);
+        assertThat(texts.refineText(0, 0L, ROWS, sel, ROWS, Compare.EQ, "v3")).isOne();
+        assertThat(sel[0]).isEqualTo(3);
+        assertThat(texts.refineText(0, 0L, ROWS, new int[] {1, 3, 0, 0, 0, 0}, 2, Compare.NE, "v3")).isZero();
     }
 
     /// Without more knowledge a column may hold NULL; arrays, BINARY, UUID columns and SYMBOL keys have no plain read.

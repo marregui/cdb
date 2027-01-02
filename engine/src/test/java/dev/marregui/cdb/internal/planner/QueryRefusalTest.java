@@ -324,6 +324,8 @@ class QueryRefusalTest {
                         "cannot find order column [column=t.gone]"),
                 Arguments.of("SELECT qty FROM trades UNION SELECT qty FROM plain ORDER BY qty + 1",
                         "cannot order a set operation by an expression"),
+                Arguments.of("SELECT qty FROM trades UNION SELECT qty FROM plain ORDER BY ^trades.qty",
+                        "cannot find order column [column=trades.qty]"),
                 Arguments.of("SELECT qty FROM trades UNION SELECT qty FROM plain ORDER BY 1.5",
                         "cannot order a set operation by an expression"),
                 Arguments.of("SELECT * FROM ^kinds LEFT JOIN json_each(doc) e ON false",

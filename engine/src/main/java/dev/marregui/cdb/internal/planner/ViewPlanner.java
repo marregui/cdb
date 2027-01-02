@@ -488,9 +488,9 @@ public final class ViewPlanner {
     /**
      * The query of {@code view} planned by {@code own}, a planner of its own; null when its columns are no longer the
      * ones the view stores, as after a column of a {@code SELECT *} table was added or changed its type. In a view
-     * without {@link ViewDef#nullBooleans} a BOOLEAN is false for NULL throughout the query: a row computed now is
-     * then the one an earlier release stored. {@link #leavesNullAsFalse} tells the views for which that no longer
-     * holds.
+     * without {@link ViewDef#nullBooleans} the query is planned by the rule of earlier releases, {@link NullAsFalse}:
+     * a row computed now is then the one such a release stored. {@link #leavesNullAsFalse} tells the views for which
+     * that no longer holds.
      */
     private static Plan query(final Planner own, final TableDef view) {
         // what a wire knows of its parameters is by position in the statement it runs, which is not this text

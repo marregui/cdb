@@ -173,10 +173,13 @@ ts                    city    temp
 | `AND`, `OR`, `NOT` | combine tests | `city = 'Oslo' AND rain > 0`: 4 rows |
 | a `BOOLEAN` column alone | keeps the rows where the column is true; `NOT` keeps those where it is false | `WHERE NOT sunny`: 6 rows |
 | `IN (a, b, …)` | equal to one of a list | `city IN ('Lima', 'Oslo')`: 7 rows |
-| `BETWEEN a AND b` | from a to b, both included | `temp BETWEEN 18 AND 19.5`: 4 rows |
-| `LIKE` | text pattern: `%` any run, `_` one character, `\` escapes; an empty pattern matches nothing | `note LIKE 'dr%'`: the two drizzles |
+| `BETWEEN a AND b` | from a to b, both included; no row when a is larger than b | `temp BETWEEN 18 AND 19.5`: 4 rows |
+| `BETWEEN SYMMETRIC a AND b` | the same with the bounds in either order | `temp BETWEEN SYMMETRIC 19.5 AND 18`: 4 rows |
+| `LIKE` | text pattern: `%` any run, `_` one character, `\` escapes; an empty pattern matches only the empty text | `note LIKE 'dr%'`: the two drizzles |
 | `ILIKE` | `LIKE` that ignores upper and lower case | `note ILIKE 'CLEAR'`: 3 rows |
 | `IS NULL`, `IS NOT NULL` | the value is missing, or present | `temp IS NULL`: the Oslo fault |
+| `IS DISTINCT FROM`, `IS NOT DISTINCT FROM` | `!=` and `=` that take `NULL` as a value, so they always answer true or false | `temp IS DISTINCT FROM 31.0`: 11 rows |
+| `IS TRUE`, `IS FALSE`, `IS UNKNOWN`, each with `NOT` | what a condition answers; `UNKNOWN` is a `NULL` | `sunny IS NOT TRUE`: 6 rows |
 
 `AND` binds tighter than `OR`. Use brackets when you mix them.
 
@@ -204,8 +207,8 @@ nanosecond range compares equal to its nearest endpoint. Either timestamp type c
 unit or with `VARCHAR` or `SYMBOL` text. The planner refuses comparisons with `DOUBLE`, `BOOLEAN` or `JSON`:
 `cannot apply function to argument types […]`.
 
-Subtracting timestamps of different precision returns the exact difference in nanoseconds. Overflow and the
-reserved NULL value (`-9223372036854775808`) both return SQL `NULL`.
+Subtracting timestamps of different precision returns the exact difference in nanoseconds. A difference past the
+range of a `LONG` fails: `value out of range for LONG […]`.
 
 A time filter is cheap on the *designated timestamp*, the column named in `TIMESTAMP(ts)` by which cdb sorts the table
 ([section 11.1](#111-create-table)): cdb opens only the *partitions*, stretches of time, inside it
@@ -218,15 +221,22 @@ A time filter is cheap on the *designated timestamp*, the column named in `TIMES
 | Rule | Example |
 |---|---|
 | A calculation with `NULL` gives `NULL` | `1 + NULL` is `NULL` |
-| A comparison is always true or false, never `NULL` | `temp > 10` is false where `temp` is `NULL` |
-| So the opposite comparison is true there | `temp != 31.0` and `NOT (temp > 10)` keep the `NULL` row |
-| `NULL` equals `NULL` | `note = NULL` finds the row without a note, as `note IS NULL` does |
+| A comparison with `NULL` gives `NULL`; so do `LIKE` and `ILIKE` | `temp > 10` is `NULL` where `temp` is `NULL` |
+| `WHERE`, `HAVING` and `ON` keep a row only when the condition is true | `temp != 31.0` and `NOT (temp > 10)` leave the `NULL` row out |
+| `NULL` does not equal `NULL` | `note = NULL` finds no row; write `note IS NULL` |
+| `IS DISTINCT FROM` and `IS NOT DISTINCT FROM` take `NULL` as a value | `temp IS DISTINCT FROM 31.0` keeps the `NULL` row |
+| A `BETWEEN` with a `NULL` bound is `NULL`, unless the other bound makes it false | `5 BETWEEN NULL AND 3` is false |
+| `x IN (…)` with a `NULL` in the list is true or `NULL`, never false | `1 IN (2, NULL)` is `NULL`, so `1 NOT IN (2, NULL)` keeps nothing |
+| `NOT`, `AND` and `OR` can give `NULL` | `NOT alarm` is `NULL` where `alarm` is `NULL`: [below](#a-boolean-that-is-null) |
 | `coalesce(a, b, …)` gives the first value that is present | `coalesce(note, 'none')` |
-| `||` reads `NULL` as an empty text | `'a' || NULL || 'b'` is `ab` |
-| `NOT`, `AND` and `OR` can give `NULL`, from a `BOOLEAN` that is `NULL` | `NOT alarm` is `NULL` where `alarm` is `NULL`: [below](#a-boolean-that-is-null) |
+| `\|\|` with a `NULL` gives `NULL`; `concat` leaves the `NULL` out | `'a' \|\| NULL` is `NULL`, `concat('a', NULL, 'b')` is `ab` |
+| `NULL` sorts after every value | last with `ASC`, first with `DESC`: [section 5](#5-order-by-and-limit-sort-and-cut) |
+| `GROUP BY`, `DISTINCT` and `UNION` take all `NULL`s as one value | one group for the rows without a note |
 | Division by zero gives `NULL` | `1 / 0` is `NULL` |
 
-Other databases give comparisons a third answer, "unknown". cdb does not, so check these rules when you port a query.
+These are PostgreSQL's rules, but for the last one. [cdb and PostgreSQL](postgresql.md) lists what differs.
+Before 1.17.0 a comparison was always true or false:
+[what to write instead](upgrading.md#33-query-answers-that-change-at-1170).
 
 #### A BOOLEAN that is NULL
 
@@ -235,7 +245,7 @@ A pump that sent no `alarm` has not said "no alarm". Its `alarm` is `NULL`:
 ```sql
 CREATE TABLE pumps (pump SYMBOL, alarm BOOLEAN);
 INSERT INTO pumps VALUES ('p1', true), ('p2', false), ('p3', NULL);
-SELECT pump, alarm, NOT alarm AS negated, alarm != true AS differs FROM pumps;
+SELECT pump, alarm, NOT alarm AS negated, alarm IS DISTINCT FROM true AS differs FROM pumps;
 ```
 
 ```text
@@ -245,14 +255,14 @@ p2    false  true     true
 p3    NULL   NULL     true
 ```
 
-`WHERE` keeps a row only when its condition is true, so `NULL` drops it. **`NOT alarm` and `alarm != true` are therefore
-not the same:** the first is `NULL` for `p3`, the second is a comparison and true.
+`WHERE` keeps a row only when its condition is true, so `NULL` drops it. `NOT alarm`, `alarm = false` and
+`alarm != true` say the same: each is `NULL` for `p3`. `alarm IS DISTINCT FROM true` is true there.
 
 | You want | Write | Finds |
 |---|---|---|
 | the pumps with an alarm | `WHERE alarm` | `p1` |
 | the pumps that said "no alarm" | `WHERE NOT alarm`, or `alarm = false` | `p2` |
-| every pump without an alarm, the silent ones too | `WHERE alarm != true` | `p2`, `p3` |
+| every pump without an alarm, the silent ones too | `WHERE alarm IS NOT TRUE` | `p2`, `p3` |
 | the silent pumps | `WHERE alarm IS NULL` | `p3` |
 
 `AND` and `OR` give `NULL` only when the `NULL` decides the answer:
@@ -275,7 +285,7 @@ pumps  answered  alarms  share
 3      2         1       0.5
 ```
 
-`GROUP BY` and `DISTINCT` take `NULL` as a value of its own. `ORDER BY alarm` gives `NULL`, `false`, `true`. A `CASE`
+`GROUP BY` and `DISTINCT` take `NULL` as a value of its own. `ORDER BY alarm` gives `false`, `true`, `NULL`. A `CASE`
 takes a branch only when its condition is true.
 
 In a column [made before 1.17.0](upgrading.md#32-a-boolean-made-before-1170) a missing value is `false`. A query can
@@ -306,13 +316,19 @@ ts                    city    temp
 | `ORDER BY city, temp DESC` | by city, and within one city by temperature |
 | `ORDER BY 2` | by the second column of the answer |
 | `ORDER BY avg_temp`, `ORDER BY count(*) DESC` | by an alias or by an expression |
+| `ORDER BY temp DESC NULLS LAST` | largest first, and the rows without a temperature after them; `NULLS FIRST` puts them before |
 | `LIMIT 3` | the first 3 rows |
+| `LIMIT 3 OFFSET 2`, `OFFSET 2` | skip 2 rows, then the next 3, or all that follow |
+| `LIMIT ALL`, `LIMIT NULL` | no limit |
 | `LIMIT -3` | the last 3 rows |
 | `LIMIT 2, 4` | rows 3 and 4: skip 2, stop after the 4th |
 | `LIMIT 2, -3` | skip 2 and leave out the last 3 |
 
-A `NULL` in a `DOUBLE` column sorts last ascending and first descending. So `ORDER BY temp DESC LIMIT 1` answers the
-Oslo fault, not the hottest reading. Add `WHERE temp IS NOT NULL` when you rank.
+A `NULL` sorts last ascending and first descending, for every type. So `ORDER BY temp DESC LIMIT 1` answers the
+Oslo fault, not the hottest reading. Add `NULLS LAST` when you rank, or `WHERE temp IS NOT NULL`.
+
+`OFFSET` goes with a `LIMIT` of one number that is not negative. `LIMIT 2, 4` and `LIMIT -3` skip rows themselves, and
+cdb refuses an `OFFSET` beside them.
 
 `ORDER BY ts DESC LIMIT 10` is the fast way to the newest rows when `ts` is the designated timestamp: cdb reads the
 table newest first and sorts nothing.
@@ -432,8 +448,9 @@ Two columns with the same name get a suffix in the answer: `ts` and `ts_2`. cdb 
 > **Learn: a hash join.** The slow way to join compares every left row with every right row: a million times a
 > million steps. The fast way has two phases. *Build*: read one table whole and file its rows in a hash table by the
 > join key. *Probe*: stream the other table and look each row's key up in one step. The work grows with the sum of
-> the two sizes, not their product. cdb uses a hash join when `ON` is one `=` with one table on each side: two columns
-> of one type other than `JSON`, or expressions such as `round(r.wind, 0) = c.band` that cannot fail on any row. Texts count as one type,
+> the two sizes, not their product. cdb uses a hash join when `ON` is one `=` or `IS NOT DISTINCT FROM` with one table
+> on each side: two columns of one type other than `JSON`, or expressions such as `round(r.wind, 0) = c.band` that
+> cannot fail on any row. Texts count as one type,
 > `SYMBOL` or `VARCHAR`. A `LONG` with a `DOUBLE` does not: write `k * 1.0 = d`. cdb compares pair by pair otherwise,
 > for a second condition after `AND` too, unless that bounds the right table's time
 > ([section 7.2](#72-rows-within-a-span-of-time)). `EXPLAIN` says which: `by hash` or `every pair tested`, and which
@@ -479,7 +496,7 @@ once: Lima has no calibration, so its right side is `NULL`, as in a `LEFT JOIN`.
 | `ASOF JOIN c ON w.city = c.city AND w.line = c.line` | the same, for columns whose names differ; only `=` between a left and a right column, joined by `AND` |
 | `… TOLERANCE 1d` | only a right row at most that old: `ON city TOLERANCE 1d` leaves the two morning readings `NULL`, as their calibrations are 30 hours old |
 
-- **Keys** compare as `=` does in a join, but `NULL` matches `NULL`. Both columns have one type, or both are text:
+- **Keys** compare as `IS NOT DISTINCT FROM` does: `NULL` matches `NULL`. Both columns have one type, or both are text:
   a `SYMBOL` matches a `VARCHAR` of the same value. A `JSON` key is refused.
 - **`TOLERANCE`** takes a positive whole number and a fixed unit: `n` (nanoseconds), `U` (microseconds), `T`
   (milliseconds), `s`, `m`, `h`, `d` or `w`. A row exactly that old still matches. The tolerance is expressed
@@ -538,7 +555,7 @@ span`:
 | What | Must be |
 |---|---|
 | The join | `JOIN` or `LEFT JOIN`, all its terms joined by `AND` |
-| The keys | at least one `=` between a column of each side, of one type or both text; not `BOOLEAN` or `JSON` |
+| The keys | at least one `=` or `IS NOT DISTINCT FROM` between a column of each side, of one type or both text; not `JSON` |
 | The time | the right table's designated timestamp, by itself on one side of `BETWEEN`, `=`, `<`, `<=`, `>` or `>=`; on the other, values of its type computed from the left row. One end is enough |
 | The right side | a table, or a subquery that filters and picks its columns |
 
@@ -592,6 +609,9 @@ WHERE city IN (SELECT city FROM cities WHERE population > 1000000);
 This answers the five Madrid rows. `NOT IN (SELECT city FROM cities)` answers the two Lima rows. The subquery runs
 once, answers one column and at most 1,000,000 rows, and cannot name a column of the outer query.
 
+**`NOT IN` and `NULL`.** One `NULL` in the answer of the subquery and `NOT IN` keeps no row, as the value could be equal
+to it. Leave it out: `NOT IN (SELECT city FROM cities WHERE city IS NOT NULL)`.
+
 **As sets.** Two queries with the same number of columns combine as sets of rows:
 
 | Operator | Keeps | `SELECT city FROM weather` … `SELECT city FROM cities` |
@@ -640,7 +660,7 @@ ts                    city    temp  change
 |---|---|
 | `row_number()` | 1, 2, 3… inside the window |
 | `lag(x)`, `lag(x, n)`, `lag(x, n, default)` | `x` of the row `n` places before; `n` is 1 unless given |
-| `lead(x)`, `lead(x, n)`, `lead(x, n, default)` | `x` of the row `n` places after; the default takes the type of `x`: 1.5 is 1 beside a `LONG`, and a number that no `LONG` holds is `NULL` |
+| `lead(x)`, `lead(x, n)`, `lead(x, n, default)` | `x` of the row `n` places after; `x` and the default take one type: beside a default of 1.5 a `LONG` answers as a `DOUBLE` |
 | `first_value(x)`, `last_value(x)` | `x` of the window's first or last row |
 | `sum`, `avg`, `count`, `min`, `max`, `first`, `last` | the aggregate over the window |
 
@@ -772,8 +792,8 @@ With `TIMESTAMP_NS`, `dateadd`, `datediff` and `timestamp_floor` also accept `n`
 `TIMESTAMP`. Adding or subtracting a `LONG` uses the timestamp's unit. Subtracting two timestamps gives the
 difference in nanoseconds if either operand is `TIMESTAMP_NS`.
 
-On `TIMESTAMP_NS`, `+`, `-` and `dateadd` give `NULL` when the result leaves the nanosecond range. On `TIMESTAMP`
-and `LONG` they wrap. A stride too large for the timestamp type is refused: `timestamp_floor` answers
+`+`, `-` and `dateadd` fail when the result leaves the range of its type: `value out of range for TIMESTAMP_NS […]`.
+A stride too large for the timestamp type is refused: `timestamp_floor` answers
 `cannot calculate timestamp_floor [stride=200000000d]`, `SAMPLE BY` answers
 `cannot calculate sample bucket [stride=200000000d]`.
 
@@ -837,7 +857,7 @@ id                                    status
 | Text that is no `UUID` | an `INSERT`, an `UPDATE` or a comparison fails and names the text. A cast of a constant, `'abc'::UUID`, fails too; a cast of a column's text gives `NULL` ([section 14.4](#144-types-and-casts)) |
 | A `UUID` into a `VARCHAR` column | needs a cast: `id::VARCHAR` |
 | `NULL` | cdb reserves `80000000-0000-0000-8000-000000000000` for it. That value reads back as `NULL`. The nil UUID (all `0`) and the max UUID (all `f`) are ordinary values |
-| Order | the order of the text, for `<`, `BETWEEN`, `ORDER BY`, `min` and `max`; `NULL` comes first |
+| Order | the order of the text, for `<`, `BETWEEN`, `ORDER BY`, `min` and `max`; `NULL` comes after every value |
 | Works as | a key of `GROUP BY`, `DISTINCT`, a join, `ASOF JOIN`, `LATEST ON`, `PARTITION BY` in a window, a set operator and `DEDUP UPSERT KEYS`; an argument of `count`, `min`, `max`, `first`, `last`, `lag`, `lead`, `first_value` and `last_value` |
 | Refused | arithmetic, `LIKE`, `sum`, `avg`, a cast to or from a type other than text, and a `UUID` as the designated timestamp |
 | `rnd_uuid4()` | a random `UUID` of version 4, a new one each row. It is practice data, not a secret: the generator can be predicted |
@@ -911,7 +931,8 @@ WHERE dim_length(a, 1) = dim_length(b, 1)
 ```
 
 **Functions.** In all of them a `NULL` array gives `NULL`. Over a `LONG[]`, `array_sum`, `array_cum_sum` and
-`dot_product` wrap past the range of a `LONG`, as `+` does; the aggregate `sum` fails instead.
+`dot_product` fail for a result past the range of a `LONG`. A total counts at its end, as that of `sum` does:
+`array_sum(ARRAY[9223372036854775807, 1, -5])` is 9223372036854775803.
 
 | Function | Answers | Example |
 |---|---|---|
@@ -936,7 +957,7 @@ first and last row, and `count(a)` the number of arrays that are not `NULL`. The
 | Cast | Answers |
 |---|---|
 | `LONG[]` to `DOUBLE[]` | every element as a `DOUBLE`. It needs no `::` where the two meet: in `=`, arithmetic, `CASE`, `coalesce`, and when a `LONG[]` is written to a `DOUBLE[]` column |
-| `DOUBLE[]` to `LONG[]` | each element as the cast of one number: a cast to LONG cuts the fraction, and a number a LONG cannot hold is NULL. `ARRAY[1.9, -1.9, 1e300]::LONG[]` is `[1,-1,null]` |
+| `DOUBLE[]` to `LONG[]` | each element as the cast of a `DOUBLE`: rounded, and `NULL` where a `LONG` cannot hold it. `ARRAY[1.9, -1.9, 1e300]::LONG[]` is `[2,-2,null]` |
 | to `VARCHAR` | the text `[1.0,2.0]`, a `NULL` element as `null` |
 | from text | the same form read back: `'[1.0, 2, null]'::DOUBLE[]`. Text with any other element gives `NULL`, and is refused as a constant, except `null` |
 | to `JSON` | a JSON array of numbers; a `NULL` element, and an infinity, become `null` |
@@ -983,13 +1004,13 @@ ts                    bytes  hex
 |---|---|
 | `'\x01ff'::BINARY` | the bytes the hex digits write, as in PostgreSQL. The `\x` is needed. A text in any other form gives `NULL`, and is refused as a constant |
 | `payload::VARCHAR` | the same form back: `\x01ff` |
-| `length(payload)` | the number of bytes; `-1` for `NULL` |
+| `length(payload)` | the number of bytes |
 | `encode(payload, 'hex')`, `encode(payload, 'base64')` | the bytes as text, without a prefix |
 | `decode(text, 'hex')`, `decode(text, 'base64')` | the bytes a text writes; `NULL` for a text that is not in that form. Base64 needs its padding |
 | `convert_from(payload, 'UTF8')` | the text the bytes hold; `NULL` when they are not UTF-8 |
 | `convert_to(text, 'UTF8')` | the bytes of a text |
 | `a = b`, `a <> b` | whether the bytes are the same |
-| `a \|\| b`, `concat(a, b, …)` | the bytes of one after the other; a `NULL` adds none. Every value must be a `BINARY` |
+| `a \|\| b`, `concat(a, b, …)` | the bytes of one after the other. With a `NULL`, `\|\|` gives `NULL` and `concat` leaves it out. Every value must be a `BINARY` |
 
 A text is no `BINARY` by itself: write the cast or `decode` in an `INSERT`, an `UPDATE` or a comparison. On the
 [PostgreSQL wire](cdb.md#33-the-postgresql-wire) the `\x` form needs no cast there, and any other text is refused. JSON
@@ -1162,8 +1183,8 @@ There are two exceptions, and they are deliberate:
 
 - A view keeps its rows when the partitions they came from are dropped, unless its mapping is `FULL`
   ([below](#when-the-tables-under-a-view-change)).
-- A view made before 1.17.0 takes `false` for a `BOOLEAN` that is `NULL`, everywhere in its query
-  ([upgrading §3.2](upgrading.md#32-a-boolean-made-before-1170)). Drop it and create it again to get the `NULL`.
+- A view made before 1.17.0 keeps the older rules for `NULL` and for numbers, everywhere in its query
+  ([upgrading §3.4](upgrading.md#34-views-made-before-1170)). Drop it and create it again to get today's.
 
 > **Learn: a materialised view.** A plain view is a saved query: every read computes it again. A materialised view
 > also saves the answer. The hard part is to notice when the answer is out of date. Many rows arrive in time order, so
@@ -1460,8 +1481,8 @@ The rules that save you from surprises:
   uses the target column's unit, microseconds for `TIMESTAMP` and nanoseconds for `TIMESTAMP_NS`.
 - **`UPDATE` cannot move a row in time**, nor change a `DEDUP` key. It sets each column once.
 - **No `WHERE` means every row.** `DELETE FROM lab` empties the table.
-- **Mind `NULL` in `DELETE`.** `DELETE FROM lab WHERE temp != 31.0` also removes the row whose `temp` is `NULL`
-  ([section 4.2](#42-null-the-missing-value)).
+- **Mind `NULL` in `DELETE`.** `DELETE FROM lab WHERE temp != 31.0` keeps the row whose `temp` is `NULL`.
+  `WHERE temp IS DISTINCT FROM 31.0` removes it too ([section 4.2](#42-null-the-missing-value)).
 - **Each statement publishes one snapshot.** A query that started earlier still sees the table as it stood.
   An `UPDATE`, `DELETE` or another direct commit that reports `commit in doubt` after writing its checkpoint
   can leave the change visible. After a power loss, either checkpoint may survive.
@@ -1808,7 +1829,7 @@ answers a few statements itself, before cdb's SQL sees them, so they work only t
 `PostgreSQL 12.3, compiled by cdb <version>, 64-bit`, `SELECT current_schema()` answers `public`, and `SET`,
 `RESET`, `SHOW <setting>`, `BEGIN`, `COMMIT` and `ROLLBACK` are accepted for drivers. A refusal reads
 `cannot <do something> [name=value, …]`, and a parse error gives the position:
-`unexpected token [expected=end of statement, found=OFFSET, position=…]`.
+`unexpected token [expected=BY, found=city, position=…]`.
 
 ### 14.2 Grammar
 
@@ -1822,12 +1843,14 @@ Keywords are accepted in any case.
 ```
 statement      ::= ( query | create_table | alter_table | drop_table | truncate | insert | update | delete | show
                    | create_view | alter_view | refresh_view | drop_view | backup | "EXPLAIN" statement ) [ ";" ]
-query          ::= [ "WITH" cte { "," cte } ] set_expr [ "ORDER BY" order_item { "," order_item } ] [ "LIMIT" limit ]
+query          ::= [ "WITH" cte { "," cte } ] set_expr [ "ORDER BY" order_item { "," order_item } ] [ rows ]
+rows           ::= "LIMIT" limit [ "OFFSET" expr ] | "OFFSET" expr [ "LIMIT" limit ]
+                   -- beside OFFSET, one limit that is not negative
 cte            ::= name "AS" "(" query ")"                       -- non-recursive: sees only the CTEs before it
 set_expr       ::= intersect_expr { ( "UNION" [ "ALL" ] | "EXCEPT" ) intersect_expr }
 intersect_expr ::= operand { "INTERSECT" operand }
 operand        ::= "(" query ")" | select | from select_tail     -- a FROM clause alone is SELECT * FROM it
-select         ::= "SELECT" [ "DISTINCT" ] expr [ alias ] { "," expr [ alias ] } [ "FROM" from ] select_tail
+select         ::= "SELECT" [ "ALL" | "DISTINCT" ] expr [ alias ] { "," expr [ alias ] } [ "FROM" from ] select_tail
 select_tail    ::= [ "WHERE" expr ]
                    [ "LATEST" "ON" name "PARTITION" "BY" name { "," name } ]
                    [ "SAMPLE" "BY" integer unit [ "FILL" "(" fill { "," fill } ")" ]
@@ -1847,8 +1870,8 @@ from_item      ::= ( "(" query ")" | string | name "(" [ expr { "," expr } ] ")"
 from_suffix    ::= [ "TIMESTAMP" "(" name ")" ] [ alias ] [ "TIMESTAMP" "(" name ")" ]
                    -- names an ASOF input's timestamp; read and ignored elsewhere
 alias          ::= "AS" any_name | name
-order_item     ::= expr [ "ASC" | "DESC" ]
-limit          ::= expr [ "," expr ]                               -- n, -n (the last n), lo, hi
+order_item     ::= expr [ "ASC" | "DESC" ] [ "NULLS" ( "FIRST" | "LAST" ) ]
+limit          ::= "ALL" | expr [ "," expr ]                       -- n, -n (the last n), lo, hi; NULL is no limit
 
 create_table   ::= "CREATE" "TABLE" [ "IF" "NOT" "EXISTS" ] name "(" create_column { "," create_column } ")"
                    [ "TIMESTAMP" "(" name ")" ] [ "PARTITION" "BY" word ] [ "TTL" number word ]
@@ -1892,10 +1915,12 @@ show           ::= "SHOW" ( "TABLES" | "COLUMNS" "FROM" name | "CREATE" "TABLE" 
 expr           ::= and_expr { "OR" and_expr }
 and_expr       ::= not_expr { "AND" not_expr }
 not_expr       ::= "NOT" not_expr | predicate
-predicate      ::= concat { comp_op concat | "IS" [ "NOT" ] "NULL"
+predicate      ::= concat { comp_op concat | "IS" [ "NOT" ] ( "NULL" | "TRUE" | "FALSE" | "UNKNOWN" )
+                          | "IS" [ "NOT" ] "DISTINCT" "FROM" predicate
                           | [ "NOT" ] "IN" ( "(" ( query | expr { "," expr } ) ")" | concat )
                                                    -- a query when SELECT or WITH follows the bracket
-                          | [ "NOT" ] "BETWEEN" concat "AND" concat | [ "NOT" ] ( "LIKE" | "ILIKE" ) concat }
+                          | [ "NOT" ] "BETWEEN" [ "SYMMETRIC" ] concat "AND" concat
+                          | [ "NOT" ] ( "LIKE" | "ILIKE" ) concat }
 comp_op        ::= "=" | "!=" | "<>" | "<" | "<=" | ">" | ">="
 concat         ::= additive { ( "||" | "->" | "->>" ) additive }
 additive       ::= multiplicative { ( "+" | "-" ) multiplicative }
@@ -1948,7 +1973,7 @@ A statement that parses can still be refused later: for an unknown table, column
 | Reserved words | `all and as between by case cross distinct else end except false from full group having ilike in inner intersect is join latest left like limit not null on or order outer over right sample select then true union when where with` |
 | Reserved words as names | allowed after `AS` and after a dot, or in double quotes; a table cannot be named `latest` bare |
 | Text | `'single quoted'`; write `''` for a quote inside |
-| Numbers | digits are a `LONG` (`1L` is accepted too); a decimal point or an exponent makes a `DOUBLE` |
+| Numbers | digits are a `LONG` (`1L` is accepted too); a decimal point or an exponent makes a `DOUBLE`; `_` may group digits: `1_000` |
 | JSON | bare objects and arrays use standard JSON. Prefix a JSON scalar with `JSON:`, for example `JSON: "motor-7"` or `JSON: null`; the prefix is optional before an object or array. JSON compares by value in `=`, `!=`, `IN` and `IN (subquery)`, with JSON or with a SQL value ([JSON guide](json.md#26-compare-documents)). The grammar's `json_literal` is a separate rule for lambda comparisons |
 | Brackets | `[` where a value starts opens a JSON array, after `ARRAY` an array of numbers, and after an expression an element or a slice of it |
 | Comments | `-- to the end of the line` and `/* between the marks */` |
@@ -1963,9 +1988,12 @@ A cast changes a value's type. Write `x::TYPE` or `CAST(x AS TYPE)`, with one of
 |---|---|
 | `'42'::LONG`, `'3.5'::DOUBLE` | `42`, `3.5` |
 | `'abc'::LONG` | `NULL`: a text that is no number |
-| `3.9::LONG` | `3`: the fraction is cut, not rounded |
-| `1::BOOLEAN`, `'true'::BOOLEAN`, `'TRUE'::BOOL` | `true` |
-| `'false'::BOOLEAN`, `'yes'::BOOL` | `false` |
+| `'3.9'::LONG`, `1e19::LONG` | `NULL`: a text with a fraction, and a number past the range |
+| `3.9::LONG`, `2.5::LONG` | `4`, `3`: rounded. A number written in the statement rounds away from zero halfway |
+| `d::LONG`, with `d` a `DOUBLE` column | rounded, halfway to the even number: 2.5 is `2`, 3.5 is `4`. `floor(d)::LONG` and `ceil(d)::LONG` choose the side |
+| `1::BOOLEAN`, `'true'::BOOLEAN`, `'yes'::BOOL` | `true` |
+| `'false'::BOOLEAN`, `'n'::BOOL` | `false` |
+| `'x'::BOOLEAN` | `NULL`: no word for true or false |
 | `42::VARCHAR` | `'42'` |
 | `'[1, 2]'::JSON`, `42::JSON` | the JSON text `[1, 2]`, `42` |
 | `'{oops'::JSON` | an error: `cannot cast value to JSON [type=VARCHAR, at=1]`, the byte where the text stops being JSON |
@@ -1981,12 +2009,11 @@ The casts of [arrays](#array-columns) and of [bytes](#binary-columns) are in sec
 
 A text that is no `UUID`, array or `BINARY` is treated by where it stands. As a value of a row it becomes `NULL`.
 Written in the statement as a constant, or sent as a parameter, it fails the statement:
-`cannot read text as UUID [text=typo]`. cdb counts two `NULL`s as equal, so
-`DELETE FROM requests WHERE id = 'typo'::UUID` would otherwise delete every row without an `id`.
+`cannot read text as UUID [text=typo]`. So a slip in `WHERE id = 'typo'::UUID` is an error, not an empty answer.
 
-Casts from text to `BOOLEAN` or `BOOL` return true for `true` in any case. They accept every other text value
-and return false, for an empty text too. `NULL::BOOLEAN` is `NULL`, and a `BOOLEAN` that is `NULL` stays `NULL` in every
-cast.
+A cast from text to `BOOLEAN` reads PostgreSQL's words in any case, each also cut short as long as it stays clear which
+one is meant: `true`, `yes`, `on`, `1` and `false`, `no`, `off`, `0`. Any other text is `NULL`, an empty one too.
+A cast to a number or a `BOOLEAN` leaves out blanks around the text: `' 12 '::LONG` is `12`.
 
 Casting or inserting a `TIMESTAMP` into `TIMESTAMP_NS` scales exactly and rejects overflow. Converting
 `TIMESTAMP_NS` to `TIMESTAMP` floors to the preceding whole microsecond, including before 1970.
@@ -2008,11 +2035,15 @@ From tightest to loosest. Brackets override the order. `+`, `-`, `*`, `/`, `=` a
 | `-x` | negation |
 | `*` `/` `%` | `LONG` with `LONG` stays `LONG`: `7 / 2` is `3`; `%` is the remainder, signed like its left side |
 | `+` `-` | a `DOUBLE` on either side makes the answer a `DOUBLE` |
-| `||`, `->`, `->>` | `||` joins texts, or `BINARY` values; `->` and `->>` read inside JSON, left to right: `p -> 'a' ->> 'b'` |
-| `=` `!=` `<>` `<` `<=` `>` `>=`, `IS [NOT] NULL`, `[NOT] IN`, `[NOT] BETWEEN`, `[NOT] LIKE`, `[NOT] ILIKE` | `1 = 1.0` is true, and so is `0.0 = -0.0`, though `DISTINCT`, `count(DISTINCT)`, `GROUP BY`, `PARTITION BY` and the set operators keep those two apart; `BETWEEN` accepts its bounds in either order |
+| `\|\|`, `->`, `->>` | `\|\|` joins texts, or `BINARY` values, and is `NULL` with a `NULL`; `->` and `->>` read inside JSON, left to right: `p -> 'a' ->> 'b'` |
+| `=` `!=` `<>` `<` `<=` `>` `>=`, `IS [NOT] NULL`, `IS [NOT] TRUE` \| `FALSE` \| `UNKNOWN`, `IS [NOT] DISTINCT FROM`, `[NOT] IN`, `[NOT] BETWEEN [SYMMETRIC]`, `[NOT] LIKE`, `[NOT] ILIKE` | `1 = 1.0` is true, and so is `0.0 = -0.0`, though `DISTINCT`, `count(DISTINCT)`, `GROUP BY`, `PARTITION BY` and the set operators keep those two apart; with a `NULL`: [section 4.2](#42-null-the-missing-value) |
 | `NOT` | |
 | `AND` | |
 | `OR` | |
+
+`+`, `-`, `*`, negation and `abs` of a `LONG` fail past its range, -9223372036854775807 to 9223372036854775807:
+`value out of range for LONG [operation=+, left=9223372036854775807, right=1]`. Write `n * 1.0` to count in `DOUBLE`.
+A row that does not need the value does not fail: `CASE`, `coalesce`, `AND` and `OR` settle from left to right.
 
 ### 14.6 Functions
 
@@ -2022,15 +2053,15 @@ See [write a document in SQL](json.md#11-sql) for scalar literals and examples.
 | Function | Answers | Example |
 |---|---|---|
 | `abs(x)` | the distance from zero, in the type of `x` | `abs(-2.5)`: `2.5` |
-| `round(x)`, `round(x, n)` | a `DOUBLE` rounded to `n` decimals; negative `n` rounds tens. Halfway, `round(x)` goes up and `round(x, n)` away from zero: `round(-2.5)` is `-2.0`, `round(-2.5, 0)` is `-3.0` | `round(3.14159, 2)`: `3.14`; `round(1234.5, -2)`: `1200.0` |
+| `round(x)`, `round(x, n)` | a `DOUBLE` rounded to `n` decimals; negative `n` rounds tens. Halfway, `round(x)` rounds as [a cast to `LONG`](#144-types-and-casts) does and `round(x, n)` away from zero: for a column that holds 2.5, `round(d)` is `2.0`, `round(d, 0)` is `3.0` | `round(3.14159, 2)`: `3.14`; `round(1234.5, -2)`: `1200.0` |
 | `floor(x)`, `ceil(x)` | the nearest whole number down, or up, as a `DOUBLE`; `ceiling` is `ceil` | `floor(-2.5)`: `-3.0`; `ceil(2.1)`: `3.0` |
 | `coalesce(a, b, …)` | the first argument that is not `NULL`; two arguments or more | `coalesce(NULL, NULL, 3)`: `3` |
-| `length(s)` | the number of characters, or of bytes for a `BINARY`; `-1` for `NULL` | `length('Madrid')`: `6` |
+| `length(s)` | the number of characters, or of bytes for a `BINARY` | `length('Madrid')`: `6` |
 | `upper(s)`, `lower(s)` | the text in capitals, or in small letters | `upper('Oslo')`: `OSLO` |
 | `substring(s, start, n)` | `n` characters from position `start`, counted from 1 | `substring('weather', 2, 3)`: `eat` |
 | `replace(s, old, new)` | every `old` swapped for `new` | `replace('aaa', 'a', 'bb')`: `bbbbbb` |
 | `split_part(s, sep, n)` | part `n` of `s` cut at every `sep`, counted from 1, or from the end with `-1`, `-2`, …; an empty text past either end; `0` fails | `split_part('plant/line4/rpm', '/', -1)`: `rpm` |
-| `concat(a, b, …)` | all arguments as one text, of any type; `BINARY` values alone give a `BINARY`, and mixed with another type they are refused | `concat('x', 1, 2.5, true)`: `x12.5true` |
+| `concat(a, b, …)` | all arguments as one text, of any type, without those that are `NULL`; `BINARY` values alone give a `BINARY`, and mixed with another type they are refused | `concat('x', 1, 2.5, true)`: `x12.5true` |
 | `json_extract(j, path)` | the value at `path` as `VARCHAR`, decoded for strings and as JSON text for other values. Returns SQL `NULL` for JSON `null`, a missing path, or input text that is not one complete valid JSON document | `json_extract('{"a":{"b":[1,"x"]}}', '.a.b[1]')`: `x` |
 | `json_scalar(x)` | converts a SQL value to JSON, quoting SQL text and preserving SQL `NULL` | `json_scalar('true')`: the JSON string `"true"` |
 | `json_extract_json(j, path)` | the value at `path` as JSON | `json_extract_json({"a":[1,2]}, '.a')`: `[1,2]` |
@@ -2106,7 +2137,6 @@ cdb refuses these with a clear error. Each has a way round.
 | Not in cdb | Write instead |
 |---|---|
 | `RIGHT JOIN`, `FULL JOIN`, `FROM a, b` | swap the tables and use `LEFT JOIN`; `CROSS JOIN` |
-| `LIMIT n OFFSET m` | `LIMIT m, m + n`, with the sum worked out: `LIMIT 3 OFFSET 2` is `LIMIT 2, 5` |
 | a subquery over a table that answers one value, as in `WHERE temp > (SELECT avg(temp) …)` | join with the one-row subquery: `CROSS JOIN (SELECT avg(temp) AS a FROM weather)` |
 | a subquery over a table that names a column of the outer query | a join; over the row's own JSON, [`(SELECT … FROM json_each(doc))`](json.md#24-compute-over-the-array-of-each-row) |
 | `IN (SELECT …)` outside `WHERE`, or with several columns | a join |

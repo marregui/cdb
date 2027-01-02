@@ -50,7 +50,7 @@ digits and refuses a text with more.
 
 | Type | Smallest | Largest | Outside the range |
 |---|---|---|---|
-| `LONG` | `-9223372036854775807` | `9223372036854775807` | a number written in a statement is refused: `number out of range`. `sum` refuses too. `+`, `-` and `*` do not check, and give a wrong number or `NULL`: `9223372036854775807 + 1` is `NULL`, and `+ 2` is `-9223372036854775807` |
+| `LONG` | `-9223372036854775807` | `9223372036854775807` | a number written in a statement is refused: `number out of range`; `-9223372036854775808` is `NULL`. `+`, `-`, `*` and `sum` fail: `value out of range for LONG […]`. A cast gives `NULL`: `1e19::LONG` |
 | `DOUBLE` | about `-1.8e308` | about `1.8e308` | becomes infinity |
 | `TIMESTAMP`, written as text | `0000-01-01T00:00:00Z` | `9999-12-31T23:59:59.999999Z` | the text is refused |
 | `TIMESTAMP`, written as a `LONG` | in the year -290308 | in the year 294247 | the number is refused, as it is no `LONG` |
@@ -117,7 +117,7 @@ motor-7  NULL     NULL    NULL  false
 ```
 
 A motor that did not say whether it runs is not a motor that stands still. `WHERE NOT running` finds neither row, and
-`WHERE running != true` finds both: [cdb SQL §4.2](cdb-sql.md#a-boolean-that-is-null) says why.
+`WHERE running IS NOT TRUE` finds both: [cdb SQL §4.2](cdb-sql.md#a-boolean-that-is-null) says why.
 
 A `JSON` column has two kinds of nothing. SQL `NULL` means that the row has no document. JSON `null` is a document, so
 `IS NULL` is false for it.
@@ -165,11 +165,11 @@ another name for a cdb type, with that type's size and range: a `BYTE` column is
 
 | You write | cdb stores |
 |---|---|
-| `INT`, `INTEGER`, `SHORT`, `BYTE`, `INT8`, `INT4`, `INT2` | `LONG` |
+| `BIGINT`, `INT`, `INTEGER`, `SMALLINT`, `SHORT`, `BYTE`, `INT8`, `INT4`, `INT2` | `LONG` |
 | `FLOAT`, `FLOAT8`, `FLOAT4`, `REAL`, `DOUBLE PRECISION` | `DOUBLE` |
 | `BOOL` | `BOOLEAN` |
 | `DATE`, `TIMESTAMPTZ`, `TIMESTAMP WITH TIME ZONE`, `TIMESTAMP WITHOUT TIME ZONE` | `TIMESTAMP` |
-| `STRING`, `CHAR` | `VARCHAR` |
+| `TEXT`, `STRING`, `CHAR` | `VARCHAR` |
 | `BYTEA`, `BLOB`, `VARBINARY` | `BINARY` |
 | `FLOAT8[]`, `DOUBLE PRECISION[]` | `DOUBLE[]` |
 | `INT8[]` | `LONG[]` |
@@ -178,8 +178,7 @@ Any other name is refused: `cannot map unsupported type [type=IPV4]`. For the na
 
 | Instead of | Write |
 |---|---|
-| `BIGINT` | `LONG` |
-| `TEXT`, `VARCHAR(10)` | `VARCHAR`; a type takes no length |
+| `VARCHAR(10)` | `VARCHAR`; a type takes no length |
 | `JSONB` | `JSON` |
 | `NUMERIC`, `DECIMAL` | `DOUBLE`, or a `LONG` in the smallest unit |
 | `INTERVAL` | a `LONG` of microseconds |

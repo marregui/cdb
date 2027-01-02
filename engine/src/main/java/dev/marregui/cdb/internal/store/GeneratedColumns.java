@@ -12,13 +12,17 @@ import dev.marregui.cdb.internal.store.schema.Generated;
 import dev.marregui.cdb.internal.store.schema.TableDef;
 import dev.marregui.cdb.internal.store.wal.RowBlock;
 import dev.marregui.cdb.internal.vector.TextValues;
+import dev.marregui.cdb.internal.vector.Vector;
 
 /**
  * Computes the generated columns of one table definition as a row ends: each value is what a query's {@code CAST} of
  * the column's lookup gives on the row's document, by the same {@link JsonLookup} and {@link TextValues}. A path that
  * names nothing, a NULL document and a text its type does not read give NULL, and so does, in a JSON column, a text
- * that is not JSON, which {@code CAST} refuses. A BOOLEAN column reads every text other than {@code true} as
- * {@code false}. One writer's, not safe for concurrent use.
+ * that is not JSON, which {@code CAST} refuses. A LONG column gives NULL for a text with a blank or a {@code +} at an
+ * end ({@link TextValues#toBareLong}), which {@code CAST} reads: the rows a table has were computed so, and nothing
+ * tells an older column from a new one. A BOOLEAN column that is never NULL ({@link ColumnDef#nullAsFalse})
+ * reads every text other than {@code true} as false, as it did when it was made. One writer's, not safe for concurrent
+ * use.
  */
 final class GeneratedColumns {
 
@@ -87,10 +91,23 @@ final class GeneratedColumns {
             final int length
     ) {
         switch (rows.types[c]) {
-            case LONG, TIMESTAMP, TIMESTAMP_NS ->
+            case LONG -> rows.setLong(c, row, TextValues.toBareLong(text.of(utf8, from, length)));
+            case TIMESTAMP, TIMESTAMP_NS ->
                     rows.setLong(c, row, TextValues.toLong(text.of(utf8, from, length), rows.types[c]));
             case DOUBLE -> rows.setDouble(c, row, TextValues.toDouble(text.of(utf8, from, length).toString()));
-            case BOOLEAN -> rows.setBoolean(c, row, TextValues.toBoolean(text.of(utf8, from, length)));
+            case BOOLEAN -> {
+                text.of(utf8, from, length);
+                if (def.columns().get(c).nullAsFalse()) {
+                    rows.setBoolean(c, row, TextValues.toBoolean(text));
+                } else {
+                    final byte bits = TextValues.readBoolean(text);
+                    if (bits == Vector.NULL_BOOLEAN) {
+                        rows.setNull(c, row);
+                    } else {
+                        rows.setBoolean(c, row, bits == 1);
+                    }
+                }
+            }
             case UUID -> {
                 text.of(utf8, from, length);
                 if (Uuids.isText(text)) {

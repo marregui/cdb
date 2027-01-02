@@ -121,10 +121,11 @@ Every failure of a statement is a `CdbException`. Its message is a verb phrase a
 | `isCancellation()` | the statement stopped at a cancel check | your choice |
 | `isMemoryBusy()` | the query would fit if others did not use the memory | yes, later |
 | `isOverMemory()` | the query is too large, however often it runs | no |
+| `isOutOfRange()` | a sum, a product or a shifted time is past what its type holds | no |
 | `isNotYetApplied()` | a read ran out of time while commits were still being applied | yes, later |
 | `instanceof CommitInDoubtException` | the change is written, but the disk did not confirm it | look first: a repeat may double the rows |
 
-A failure wrapped in another `CdbException` keeps its answers to the four questions. `CommitInDoubtException` is a type:
+A failure wrapped in another `CdbException` keeps its answers to the five questions. `CommitInDoubtException` is a type:
 look for it among the causes too.
 
 ### 2.7 A server process: `CdbServe`

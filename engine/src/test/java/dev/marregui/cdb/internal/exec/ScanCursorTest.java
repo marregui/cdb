@@ -186,7 +186,7 @@ class ScanCursorTest {
         final List<Long> expected = new ArrayList<>();
         for (long v = 0; v < 23_001; v++) {
             final boolean nullRow = v % 7 == 0;
-            if (v > 100 && (nullRow || v / 2.0 < 9_000.0) && (nullRow || v % 10 != 3) && v <= 22_000) {
+            if (v > 100 && v / 2.0 < 9_000.0 && !nullRow && v % 10 != 3 && v <= 22_000) {
                 expected.add(v);
             }
         }

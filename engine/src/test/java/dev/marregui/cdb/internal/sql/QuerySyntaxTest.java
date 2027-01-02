@@ -1,6 +1,7 @@
 package dev.marregui.cdb.internal.sql;
 
 import java.nio.file.Path;
+import java.util.List;
 import java.util.StringJoiner;
 import java.util.function.IntFunction;
 
@@ -12,11 +13,13 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
 import dev.marregui.cdb.Cdb;
+import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbResult;
 import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.internal.request.WireTexts;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /// Query forms that are told apart by what follows a word or a parenthesis, each by its answer.
 class QuerySyntaxTest {
@@ -79,7 +82,7 @@ class QuerySyntaxTest {
         assertThat(longs(sql)).isEqualTo(rows);
     }
 
-    /// Numbers with and without an exponent: an `e` without digits after it is the next word, the column's name.
+    /// Numbers with and without an exponent: an `e` without digits after it is an error.
     @Test
     void anExponentNeedsDigits() {
         final CdbResult doubles = cdb.run("SELECT 1E3, 2.5E-1, 1e+2, 1., .5");
@@ -89,9 +92,9 @@ class QuerySyntaxTest {
         assertThat(doubles.getDouble(0, 3)).isEqualTo(1.0);
         assertThat(doubles.getDouble(0, 4)).isEqualTo(0.5);
 
-        final CdbResult named = cdb.run("SELECT 1e");
-        assertThat(named.type(0)).isEqualTo(CdbType.LONG);
-        assertThat(named.columnName(0)).isEqualTo("e");
+        for (final String number : List.of("1e", "1e+", "2.5E-")) {
+            assertThatThrownBy(() -> cdb.run("SELECT " + number)).as(number).isInstanceOf(CdbException.class);
+        }
     }
 
     /// Type names of two and four words, as PostgreSQL's clients write them.

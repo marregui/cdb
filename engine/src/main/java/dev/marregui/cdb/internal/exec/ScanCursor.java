@@ -6,6 +6,7 @@ import java.util.List;
 
 import org.jetbrains.annotations.TestOnly;
 
+import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbType;
 import dev.marregui.cdb.internal.plan.Plan;
 import dev.marregui.cdb.internal.store.TableReader;
@@ -268,7 +269,16 @@ final class ScanCursor implements Cursor {
             }
             final int room = Page.CAPACITY - out.size;
             final long textRoom = textColumns.length == 0 ? Page.TEXT_BYTES : out.textRoom();
-            final int n = sel == null ? readAll(p, room, textRoom, dst) : readSelected(p, room, textRoom, dst);
+            final int n;
+            try {
+                n = sel == null ? readAll(p, room, textRoom, dst) : readSelected(p, room, textRoom, dst);
+            } catch (final CdbException e) {
+                // the rows before the one the selector fails for come first: the next call fails for it again
+                if (e.isOutOfRange() && out.size > 0) {
+                    return out;
+                }
+                throw e;
+            }
             if (dst != out) {
                 for (final int c : live) {
                     Rows.copyRange(dst.columns[c], 0, out.columns[c], out.size, n);
@@ -338,9 +348,7 @@ final class ScanCursor implements Cursor {
      */
     private int readSelected(final PartitionReader p, final int room, final long textRoom, final Page dst) {
         if (left == 0) {
-            chunkRows = (int) Math.min(Page.CAPACITY, hi - lo);
-            chunk = newestFirst ? hi - chunkRows : lo;
-            left = select(p, chunk, chunkRows);
+            left = selectChunk(p);
             open = 0;
         }
         final int taken = fittingSelected(p, Math.min(left, room), textRoom);
@@ -363,6 +371,25 @@ final class ScanCursor implements Cursor {
             gather(p, first, taken, dst);
         }
         return taken;
+    }
+
+    /**
+     * Selects the next chunk; returns how many of its rows are kept. Where the selector fails for a row whose value
+     * leaves its range, the chunk is a part that ends before it, or that row alone, for which this fails.
+     */
+    private int selectChunk(final PartitionReader p) {
+        chunkRows = (int) Math.min(Page.CAPACITY, hi - lo);
+        while (true) {
+            chunk = newestFirst ? hi - chunkRows : lo;
+            try {
+                return select(p, chunk, chunkRows);
+            } catch (final CdbException e) {
+                if (!e.isOutOfRange() || chunkRows == 1) {
+                    throw e;
+                }
+                chunkRows >>= 1;
+            }
+        }
     }
 
     /** The indexes of the scan's terms in the order the cursor runs them now. */

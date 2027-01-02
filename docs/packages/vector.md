@@ -179,9 +179,9 @@ for all queries together.
 month is the last day of February), cuts a time to a step, and reads and writes ISO text. Digits past the sixth after
 the second are dropped for a TIMESTAMP. `parseNanos` keeps nine for a TIMESTAMP_NS and gives NULL when there are more.
 
-`TextValues` reads a text as a BOOLEAN, a DOUBLE, a LONG or a time and never throws. A text that is no number or time is
-NULL, and any text but `true` is the BOOLEAN false. NULL itself stays NULL: the cast asks before it reads. Who wants an
-error instead must ask for one, as comparisons in [expr](expr.md) do.
+`TextValues` reads a text as a BOOLEAN, a DOUBLE, a LONG or a time and never throws. A text that is none is NULL. The
+words of a BOOLEAN are in [the SQL guide](../cdb-sql.md#144-types-and-casts). NULL itself stays NULL: the cast asks
+before it reads. Who wants an error instead must ask for one, as comparisons in [expr](expr.md) do.
 
 ### 2.7 Threads and locks
 
@@ -224,7 +224,7 @@ A query that waits for memory holds no lock of its account while it sleeps. A ca
 | `SymbolDictionary` | What a SYMBOL column's key means: key to text and back. The store implements it. |
 | `QueryMemory` | One query's account on the process's budget. Its nested `Holding` is one structure's share of the account. |
 | `Civil` | Calendar arithmetic in UTC, and times as ISO text. |
-| `TextValues` | A text read as a BOOLEAN, a DOUBLE, a LONG or a time; NULL when it is none, false for a BOOLEAN. |
+| `TextValues` | A text read as a BOOLEAN, a DOUBLE, a LONG or a time; NULL when it is none. |
 
 ## 4. Where to change what
 

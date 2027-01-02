@@ -334,8 +334,9 @@ final class SqlStatements {
         final List<String> refKeys = new ArrayList<>();
         for (final int key : keys) {
             final boolean descending = random.nextBoolean();
-            cdbKeys.add(orderItem(body, key) + (descending ? " DESC" : random.percent(30) ? " ASC" : ""));
-            refKeys.add(SqlDialects.orderKey("c" + key, body.outputs.get(key).type(), descending != limit.reversed));
+            final Nulls nulls = nulls(descending);
+            cdbKeys.add(orderItem(body, key) + (descending ? " DESC" : random.percent(30) ? " ASC" : "") + nulls.cdb);
+            refKeys.add(SqlDialects.orderKey("c" + key, descending != limit.reversed, nulls.first != limit.reversed));
         }
         final SqlStatement.Order order = whole ? SqlStatement.Order.LIST
                 : limit == Limit.NONE ? SqlStatement.Order.ROWS_AND_KEYS : SqlStatement.Order.KEYS;
@@ -437,7 +438,7 @@ final class SqlStatements {
         final SqlExpr one = SqlDialects.minutesLater(a, 30 * random.between(-20, 20));
         final SqlExpr other = random.nextBoolean() ? a : SqlDialects.minutesLater(a, 30 * random.between(-20, 20));
         return switch (random.nextInt(4)) {
-            case 0, 1 -> SqlDialects.between(b, one, other, false);
+            case 0, 1 -> SqlDialects.between(b, one, other, random.nextBoolean(), false);
             case 2 -> SqlDialects.and(SqlDialects.compare(random.nextBoolean() ? ">" : ">=", b, one),
                     SqlDialects.compare(random.nextBoolean() ? "<" : "<=", b, other), true);
             default -> SqlDialects.compare(random.nextBoolean() ? "<=" : "=", one, b);
@@ -513,6 +514,13 @@ final class SqlStatements {
         return !scope.isEmpty() && random.percent(55) ? expressions.test(scope, 2) : null;
     }
 
+    // where the NULLs of a sort key go: a NULL is the largest value unless the key says otherwise
+    private Nulls nulls(final boolean descending) {
+        final boolean said = random.percent(40);
+        final boolean first = said ? random.nextBoolean() : descending;
+        return new Nulls(said ? first ? " NULLS FIRST" : " NULLS LAST" : "", first);
+    }
+
     private String orderItem(final Body body, final int key) {
         final int roll = random.nextInt(3);
         return switch (body.names) {
@@ -576,7 +584,7 @@ final class SqlStatements {
         final List<String> refKeys = new ArrayList<>();
         for (int i = 0; i < outputs.size(); i++) {
             cdbKeys.add(String.valueOf(i + 1));
-            refKeys.add(SqlDialects.orderKey("c" + i, outputs.get(i).type(), limit.reversed));
+            refKeys.add(SqlDialects.orderKey("c" + i, limit.reversed, limit.reversed));
         }
         return new Body(body.cdb + " ORDER BY " + String.join(", ", cdbKeys) + limit.cdb,
                 limit.of(ref, " ORDER BY " + String.join(", ", refKeys)), outputs, true, List.of(), 0,
@@ -739,8 +747,9 @@ final class SqlStatements {
         for (int i = ordered ? random.nextInt(3) : 0; i > 0; i--) {
             final SqlExpr key = expressions.column(source.columns, SqlExpr::ordersRows);
             final boolean descending = random.nextBoolean();
-            cdbKeys.add(key.cdb() + (descending ? " DESC" : ""));
-            refKeys.add(SqlDialects.orderKey(key.ref(), key.type(), descending));
+            final Nulls nulls = nulls(descending);
+            cdbKeys.add(key.cdb() + (descending ? " DESC" : "") + nulls.cdb);
+            refKeys.add(SqlDialects.orderKey(key.ref(), descending, nulls.first));
         }
         final String frame = !framed ? "" : cdbKeys.isEmpty()
                 ? " ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING"
@@ -850,6 +859,10 @@ final class SqlStatements {
     /// What an `ORDER BY` may call an output.
     private enum Names {
         EXPRESSIONS, ALIASES, ALIASES_AND_EXPRESSIONS
+    }
+
+    /// What a sort key says of its NULLs, and whether they come first.
+    private record Nulls(String cdb, boolean first) {
     }
 
     /// The `FROM` part of a query: its text, the columns it brings into scope, the reference's sort keys for cdb's row

@@ -22,7 +22,8 @@ import dev.marregui.cdb.internal.vector.Vector;
  * JSON have no child; an outer join keeps their row with the three columns NULL. A page holds the input's columns once
  * per input row, shared by its rows; the first input row's do not count to the page's text bound, so a document longer
  * than the bound is copied once a page, not once a row. Each page checks the query's cancel, as a chain of these
- * multiplies the rows of one input page.
+ * multiplies the rows of one input page. Where an input row has a value out of its type's range, the rows before it
+ * come first, and the error when the next is asked for.
  */
 final class JsonEachCursor implements Cursor {
 
@@ -31,6 +32,7 @@ final class JsonEachCursor implements Cursor {
     private final JsonChildren children = new JsonChildren();
     private final QueryContext ctx;
     private final Plan.JsonEach each;
+    private final RangedInput input;
     private final Json json = new Json();
     private final Utf8Span text = new Utf8Span();
     // per output column, whether an operator above reads it; one that none reads is left unset
@@ -63,6 +65,7 @@ final class JsonEachCursor implements Cursor {
             final QueryContext ctx
     ) {
         this.child = child;
+        input = new RangedInput(child);
         this.each = each;
         this.used = used;
         this.ctx = ctx;
@@ -92,11 +95,13 @@ final class JsonEachCursor implements Cursor {
         int copied = -1;
         while (!out.isFull()) {
             if (in == null) {
-                in = child.borrow();
+                in = input.borrow();
+                if (in != null) {
+                    in = input.upTo(in, this::read);
+                }
                 if (in == null) {
                     break;
                 }
-                arrays = array.eval(in);
                 row = 0;
             }
             if (row == in.size) {
@@ -126,7 +131,7 @@ final class JsonEachCursor implements Cursor {
                 row++;
             }
         }
-        return out.size == 0 ? null : out;
+        return input.end(out.size == 0 ? null : out);
     }
 
     @Override
@@ -138,6 +143,12 @@ final class JsonEachCursor implements Cursor {
         final boolean[] all = new boolean[each.fields().size()];
         Arrays.fill(all, true);
         return all;
+    }
+
+    // rows, with their values to walk
+    private Page read(final Page rows) {
+        arrays = array.eval(rows);
+        return rows;
     }
 
     /** Opens the value of the current row; false when it has no child to walk. */

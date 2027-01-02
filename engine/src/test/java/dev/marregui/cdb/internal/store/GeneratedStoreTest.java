@@ -71,6 +71,52 @@ class GeneratedStoreTest {
         }
     }
 
+    /// A BOOLEAN column reads its text as a cast does; one of the older kind, which is never NULL, still reads every
+    /// text but `true` as false, and a missing value too.
+    @Test
+    void aBooleanReadsItsTextByItsKind(@TempDir final Path root) {
+        final ColumnDef bool = new ColumnDef("b", CdbType.BOOLEAN)
+                .withGenerated(new Generated("doc", JsonPath.parse("$.v"), true));
+        final ColumnDef old = new ColumnDef("o", CdbType.BOOLEAN)
+                .withGenerated(new Generated("doc", JsonPath.parse("$.v"), true)).asNullAsFalse();
+        try (final Store store = Store.open(root)) {
+            store.create(new TableDef("t", List.of(new ColumnDef("ts", CdbType.TIMESTAMP),
+                    new ColumnDef("doc", CdbType.JSON), bool, old), 0, PartitionBy.DAY, List.of(), 0L), false);
+            // This test owns the only writer. The timeout bounds fixture failures.
+            try (final TableWriter writer = store.writer("t", 1_000)) {
+                int ts = 0;
+                for (final String value : List.of("\"TRUE\"", "\" yes \"", "\"off\"", "\"maybe\"", "null")) {
+                    append(writer, ts++, "{\"v\":" + value + '}');
+                }
+                writer.commit();
+            }
+        }
+        try (final Cdb cdb = Cdb.open(root)) {
+            final CdbResult rows = cdb.run("SELECT b::VARCHAR, o::VARCHAR FROM t ORDER BY ts");
+            final String[] read = {"true", "true", "false", null, null};
+            for (int i = 0; i < read.length; i++) {
+                assertThat(rows.getText(i, 0)).as("row %s", i).isEqualTo(read[i]);
+                assertThat(rows.getText(i, 1)).as("row %s of the older kind", i).isEqualTo(i == 0 ? "true" : "false");
+            }
+        }
+    }
+
+    /// A LONG column reads a text as it did before a cast took blanks and a plus sign: its older rows were so computed.
+    @Test
+    void aLongReadsNoTextWithABlankOrAPlus(@TempDir final Path root) {
+        try (final Cdb cdb = Cdb.open(root)) {
+            cdb.run("CREATE TABLE t (doc JSON, n LONG GENERATED ALWAYS AS ((doc ->> 'n')::LONG) STORED)");
+            cdb.run("INSERT INTO t (doc) VALUES ('{\"n\":\" 12 \"}'), ('{\"n\":\"+7\"}'), ('{\"n\":\"-7\"}'),"
+                    + " ('{\"n\":8}')");
+            final CdbResult rows = cdb.run("SELECT n, (doc ->> 'n')::LONG AS cast_now FROM t");
+            final long[] read = {12L, 7L, -7L, 8L};
+            for (int i = 0; i < read.length; i++) {
+                assertThat(rows.isNull(i, 0)).as("row %s", i).isEqualTo(i < 2);
+                assertThat(rows.getLong(i, 1)).as("row %s", i).isEqualTo(read[i]);
+            }
+        }
+    }
+
     /// So does the replay of a record that truncates, which writes its rows one by one instead of as a block.
     @Test
     void replayOfATruncatingRecordTakesTheLoggedValues(@TempDir final Path root) throws Exception {

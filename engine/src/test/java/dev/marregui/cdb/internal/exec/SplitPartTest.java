@@ -81,7 +81,7 @@ class SplitPartTest {
                       ('2026-06-02T00:00:01Z', null, 1)""");
             assertThat(rows(cdb.run("select split_part(topic, '/', 2) line, count() from m group by line"
                     + " order by line")))
-                    .containsExactly("|1", "a|2", "b|1");
+                    .containsExactly("a|2", "b|1", "|1");
             assertThat(rows(cdb.run("select split_part(topic, '/', n) p from m where topic is not null")))
                     .containsExactly("site", "t", "a");
         }

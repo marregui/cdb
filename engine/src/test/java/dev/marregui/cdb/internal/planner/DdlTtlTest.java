@@ -1,6 +1,7 @@
 package dev.marregui.cdb.internal.planner;
 
 import java.nio.file.Path;
+import java.time.DateTimeException;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -73,13 +74,29 @@ class DdlTtlTest {
         }
     }
 
-    /// A `dateadd` folded at plan time past the calendar's range, and a TTL past a long, are refused as user errors.
+    /// A `dateadd` past the calendar's range is an error for a row it is compared with, and for a statement that drops
+    /// by it; a TTL past a long is refused. All are user errors.
     @Test
     void outOfRangeConstantsAreUserErrors() {
         try (final Cdb cdb = Cdb.open(root)) {
             cdb.run("CREATE TABLE t (ts TIMESTAMP) TIMESTAMP(ts) PARTITION BY DAY");
-            assertThatThrownBy(() -> cdb.run("SELECT count() FROM t WHERE ts < dateadd('y', 1000000000, now())"))
-                    .isInstanceOf(CdbException.class);
+            final String bound = "ts < dateadd('y', 1000000000, now())";
+            assertThat(cdb.run("SELECT count() FROM t WHERE " + bound).getLong(0, 0)).isZero();
+            assertThatThrownBy(() -> cdb.run("ALTER TABLE t DROP PARTITION WHERE " + bound))
+                    .isInstanceOfSatisfying(CdbException.class, e -> assertThat(e.isTimeOutOfRange()).isTrue())
+                    .hasMessageContaining("amount=1000000000").hasCauseInstanceOf(DateTimeException.class);
+            cdb.run("CREATE TABLE n (ts TIMESTAMP_NS) TIMESTAMP(ts) PARTITION BY DAY");
+            for (final String table : new String[] {"t", "n"}) {
+                for (final String sum : new String[] {"ts + 9223372036854775807", "ts - -9223372036854775807"}) {
+                    final String last = sum.replace("ts", "t".equals(table) ? "now()" : "CAST(now() AS TIMESTAMP_NS)");
+                    assertThatThrownBy(() -> cdb.run("ALTER TABLE " + table + " DROP PARTITION WHERE ts < " + last))
+                            .as("%s: %s", table, last).isInstanceOfSatisfying(CdbException.class,
+                                    e -> assertThat(e.isTimeOutOfRange()).isTrue());
+                }
+            }
+            cdb.run("INSERT INTO t VALUES ('2026-01-01')");
+            assertThatThrownBy(() -> cdb.run("SELECT count() FROM t WHERE " + bound))
+                    .isInstanceOfSatisfying(CdbException.class, e -> assertThat(e.isTimeOutOfRange()).isTrue());
             assertThatThrownBy(() -> cdb.run("CREATE TABLE u (ts TIMESTAMP) TIMESTAMP(ts) PARTITION BY DAY"
                     + " TTL 99999999999999 YEARS")).isInstanceOf(CdbException.class);
         }

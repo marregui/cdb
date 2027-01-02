@@ -10,13 +10,15 @@ import dev.marregui.cdb.internal.vector.Vector;
 /**
  * One frame of an ASOF join's left rows, which ascend by time, each with the right row an {@link AsOfTable} finds for
  * it. The left's vectors are passed on, not copied, unless the right gives texts, whose bytes bound a page. A column
- * nobody reads is left unwritten.
+ * nobody reads is left unwritten. Where a left row has a value out of its type's range, the rows before it come first,
+ * and the error when the next is asked for.
  */
 final class AsOfProbeCursor implements Cursor {
 
     private final List<Field> fields;
     private final AsOfTable.Finder finder;
     private final Cursor left;
+    private final RangedInput lefts;
     // the output columns read above the join, of each side
     private final int[] leftColumns;
     private final int[] rightColumns;
@@ -39,6 +41,7 @@ final class AsOfProbeCursor implements Cursor {
             final int[] rightColumns
     ) {
         this.left = left;
+        lefts = new RangedInput(left);
         this.table = table;
         this.fields = fields;
         this.leftColumns = leftColumns;
@@ -105,10 +108,10 @@ final class AsOfProbeCursor implements Cursor {
     private Page nextPacked() {
         while (!packer.isFull()) {
             if (leftPage == null || leftRow == leftPage.size) {
-                leftPage = left.next();
+                leftPage = lefts.next();
                 leftRow = 0;
                 if (leftPage == null) {
-                    return packer.flush();
+                    return lefts.end(packer.flush());
                 }
             }
             final int row = finder.find(leftPage, leftRow);

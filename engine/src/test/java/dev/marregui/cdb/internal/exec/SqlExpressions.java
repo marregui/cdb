@@ -10,12 +10,12 @@ import dev.marregui.cdb.CdbType;
 final class SqlExpressions {
 
     private static final List<String> ADD_UNITS = List.of("s", "m", "h", "d", "w", "M", "y");
-    private static final List<String> COMPARISONS = List.of("=", "=", "!=", "<>", "<", "<=", ">", ">=");
+    private static final List<String> COMPARISONS = List.of("=", "=", "!=", "<>", "<", "<=", ">", ">=",
+            "IS DISTINCT FROM", "IS NOT DISTINCT FROM");
     private static final List<String> FIXED_UNITS = List.of("s", "m", "h", "d", "w");
     private static final List<String> FLOOR_UNITS = List.of("s", "m", "h", "d", "w", "M", "y");
     private static final List<String> PATHS = List.of(".k", ".m", ".o", ".o.x", ".a", ".a[0]", ".a[2]", ".zz", ".zz.y");
-    // no empty pattern: in cdb it does not match the empty text, a case SqlQuestDbRulesTest keeps
-    private static final List<String> PATTERNS = List.of("a%", "%b%", "_", "%", "c_", "%'%", "É", "B");
+    private static final List<String> PATTERNS = List.of("a%", "%b%", "_", "%", "c_", "%'%", "É", "B", "");
     private static final List<String> STEPS = List.of("k", "m", "o", "a", "zz", "0", "1");
     private static final List<String> TEXTS = List.of("a", "b", "B", "cc", "", "it's", "é", "zz");
     // a LONG may grow this far before an expression over it stops, so neither engine overflows, not even in a sum of
@@ -185,7 +185,7 @@ final class SqlExpressions {
             return SqlDialects.inList(x, list, negated);
         }
         if (roll < 27) {
-            return SqlDialects.between(x, compared(x), compared(x), negated);
+            return SqlDialects.between(x, compared(x), compared(x), random.percent(30), negated);
         }
         if (roll < 45 && x.isText()) {
             return SqlDialects.like(x, PATTERNS.get(random.nextInt(PATTERNS.size())), random.percent(40), negated);
@@ -286,7 +286,7 @@ final class SqlExpressions {
             case 3 -> SqlDialects.splitPart(x, random.nextBoolean() ? "," : " ",
                     random.nextBoolean() ? random.between(1, 3) : random.between(-3, -1));
             case 4 -> SqlDialects.length(x);
-            default -> SqlDialects.concat(x, sameKind(x, scope));
+            default -> SqlDialects.concat(x, sameKind(x, scope), random.percent(25));
         };
     }
 

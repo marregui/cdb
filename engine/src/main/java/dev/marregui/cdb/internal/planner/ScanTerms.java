@@ -18,13 +18,14 @@ import dev.marregui.cdb.internal.vector.Field;
  * ({@link Pruning#longValue}), a DOUBLE column with a DOUBLE or LONG constant, a UUID column with a UUID constant
  * ({@code =} only), a text column with a text constant whose UTF-8 bytes decode back to it ({@code =} and {@code !=}
  * only, and not a JSON column met by a JSON value, which compares by value); {@code BETWEEN} as two terms, its bounds
- * swapped when reversed. For a table scan {@link #comparison} adds two shapes: a LONG column ordered against a DOUBLE
- * constant below 2^53 in magnitude, as a LONG term with the whole number next to it, and a SYMBOL's {@code IN} of one
- * such text, as its equality.
+ * swapped when reversed for {@code SYMMETRIC} only. For a table scan {@link #comparison} adds two shapes: a LONG column
+ * ordered against a DOUBLE constant below 2^53 in magnitude, as a LONG term with the whole number next to it, and a
+ * SYMBOL's {@code IN} of one such text, as its equality.
  *
  * <p>A term never drops a row the filter keeps. Only a text term, the {@code IN} of one text included, also drops every
  * row the filter drops ({@link #exact}), so a table scan's filter can leave it out. Every other term is a prefilter and
- * its condition stays in the filter: a LONG's order against a DOUBLE, for one, may let a NULL through.
+ * its condition stays in the filter, which drops the NULLs a number's or timestamp's term lets through: a running
+ * operator's bounds use the same loops and need those rows ({@code PartitionReader#refineLong}).
  *
  * <p>Left out: a NULL or NaN value, a zero for a DOUBLE column (a scan may compare doubles by {@link Double#compare},
  * which orders -0.0 below 0.0 where the filter finds them equal), OR, NOT, functions of a column, and the designated
@@ -66,9 +67,10 @@ final class ScanTerms {
             }
             return;
         }
-        if ("between".equals(function)) {
+        if (Pruning.isBetween(function)) {
             if (args.getFirst() instanceof Bound.Column(final int column, final CdbType _) && column != ts) {
-                between(column, fields.get(column).type(), args.get(1), args.get(2), nowMicros, out);
+                between(column, fields.get(column).type(), args, "between_symmetric".equals(function), nowMicros,
+                        out);
             }
             return;
         }
@@ -208,7 +210,8 @@ final class ScanTerms {
     /**
      * Whether {@code term}, one of those an AND joins, is a SYMBOL or VARCHAR column compared by {@code =} or
      * {@code !=} with a text constant {@link #exactText} accepts: the scan's term then keeps exactly the rows the
-     * filter keeps (the text kernels are exact, {@code PartitionReader#refineText}), and the filter can go.
+     * filter keeps, none of them NULL (the text kernels are exact, {@code PartitionReader#refineText}), and the filter
+     * can go.
      */
     static boolean exact(final Bound term, final List<Field> fields) {
         if (!(term instanceof Bound.Call(final String function, final List<Bound> args, final CdbType _))) {
@@ -237,11 +240,13 @@ final class ScanTerms {
     private static void between(
             final int column,
             final CdbType type,
-            final Bound low,
-            final Bound high,
+            final List<Bound> args,
+            final boolean symmetric,
             final long nowMicros,
             final List<Plan.ScanTerm> out
     ) {
+        final Bound low = args.get(1);
+        final Bound high = args.get(2);
         switch (type) {
             case LONG, TIMESTAMP, TIMESTAMP_NS -> {
                 final CdbType domain = type == CdbType.LONG
@@ -250,16 +255,18 @@ final class ScanTerms {
                 final Long a = Pruning.longValue(domain, low, nowMicros);
                 final Long b = Pruning.longValue(domain, high, nowMicros);
                 if (a != null && b != null) {
-                    out.add(new Plan.ScanTerm(column, Compare.GE, Math.min(a, b), Double.NaN, null));
-                    out.add(new Plan.ScanTerm(column, Compare.LE, Math.max(a, b), Double.NaN, null));
+                    final boolean swap = symmetric && a > b;
+                    out.add(new Plan.ScanTerm(column, Compare.GE, swap ? b : a, Double.NaN, null));
+                    out.add(new Plan.ScanTerm(column, Compare.LE, swap ? a : b, Double.NaN, null));
                 }
             }
             case DOUBLE -> {
                 final double a = doubleValue(low);
                 final double b = doubleValue(high);
                 if (!Double.isNaN(a) && !Double.isNaN(b)) {
-                    out.add(new Plan.ScanTerm(column, Compare.GE, Long.MIN_VALUE, Math.min(a, b), null));
-                    out.add(new Plan.ScanTerm(column, Compare.LE, Long.MIN_VALUE, Math.max(a, b), null));
+                    final boolean swap = symmetric && a > b;
+                    out.add(new Plan.ScanTerm(column, Compare.GE, Long.MIN_VALUE, swap ? b : a, null));
+                    out.add(new Plan.ScanTerm(column, Compare.LE, Long.MIN_VALUE, swap ? a : b, null));
                 }
             }
             case BOOLEAN, SYMBOL, VARCHAR, JSON, UUID, DOUBLE_ARRAY, LONG_ARRAY, BINARY -> {

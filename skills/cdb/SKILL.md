@@ -5,7 +5,7 @@ description: >
   a table, load rows, read results over HTTP, the PostgreSQL wire or Python, or start a server. cdb's SQL looks like
   PostgreSQL's and QuestDB's and is neither: statements that both would run are refused, so read this before the first query.
 metadata:
-  version: "1.16"
+  version: "1.17"
 ---
 
 # cdb
@@ -13,10 +13,10 @@ metadata:
 cdb is a time-series database in one Java 25 jar. It keeps each table in time order, cut into partitions. Its SQL has
 `SAMPLE BY`, `LATEST ON` and `ASOF JOIN`, and a `JSON` type with its own functions.
 
-**This page describes cdb 1.16.** `SELECT version()` over the PostgreSQL wire names the server's release. When it is
+**This page describes cdb 1.17.** `SELECT version()` over the PostgreSQL wire names the server's release. When it is
 newer, tell the user once that this skill is older than their server, and read the
 [release notes](https://github.com/marregui/cdb/releases) for what is new. When it is older, a statement here can be
-refused: [which feature needs which release](https://github.com/marregui/cdb/blob/main/docs/upgrading.md).
+refused or, with `NULL` and rounding, answer otherwise: [what each release changed](https://github.com/marregui/cdb/blob/main/docs/upgrading.md).
 
 **When a statement is refused,** the error names the word and its position, or the function it does not know. Look for
 the form in [section 2](#2-what-cdb-refuses) before you try another spelling. `EXPLAIN <statement>` checks a statement
@@ -62,15 +62,13 @@ INSERT INTO alarms VALUES ('2026-06-01T11:00:01Z', 'attic',
 | `count(*) FILTER (WHERE c)` | `count_if(c)`; `avg(CASE WHEN c THEN x END)` |
 | `HAVING n > 1` with the name of an aggregate | `HAVING count() > 1`, or a subquery with `WHERE n > 1` |
 | `(SELECT avg(x) FROM t)` as a value | `CROSS JOIN (SELECT avg(x) AS a FROM t) m`, then `m.a` |
-| `EXISTS (…)`, any subquery that names an outer column | `k IN (SELECT k FROM …)` or `NOT IN`, where a `NULL` matches a `NULL`; or a join |
+| `EXISTS (…)`, any subquery that names an outer column | `k IN (SELECT k FROM …)`; `NOT IN` with `WHERE k IS NOT NULL` inside, as one `NULL` there leaves no row; or a join |
 | `IN (SELECT …)` outside `WHERE`, or of two columns | a join |
 | `RIGHT JOIN`, `FROM a, b`, `USING (k)`, `LATERAL` | `LEFT JOIN` the other way round, `CROSS JOIN`, `ON a.k = b.k` |
 | `FULL JOIN` | `a LEFT JOIN b …` `UNION ALL` the rows of `b LEFT JOIN a ON a.k = b.k WHERE a.k IS NULL` |
-| `LIMIT n OFFSET m` | `LIMIT m, m + n` with the sum worked out: rows 11 to 15 are `LIMIT 10, 15` |
 | `INTERVAL '1 hour'`, `CURRENT_TIMESTAMP`, `TIMESTAMP '…'` | `dateadd('h', -1, now())`, `now()`, a plain `'2026-06-01T08:00:00Z'` or `'…'::TIMESTAMP` |
 | `extract(hour FROM ts)`, `date_part`, `day(ts)`, `minute(ts)`, `time_bucket` | `hour(ts)`, `to_str(ts, 'dd')::LONG`, `timestamp_floor('15m', ts)` |
 | `AT TIME ZONE`, `to_timezone` | all times are UTC and no function knows a zone: `dateadd('h', 2, ts)` for a fixed offset, or convert in your program |
-| `NULLS LAST` | leave the `NULL`s out: `WHERE x IS NOT NULL` |
 | `ON CONFLICT`, `UPDATE … FROM` | a table with `DEDUP UPSERT KEYS`; an `INSERT … SELECT` of the joined rows into it |
 | `generate_series` | `long_sequence(n)`: one column, `x`, from 1 to `n` |
 | `corr(a, b)` | `(avg(a * b) - avg(a) * avg(b)) / (stddev_pop(a) * stddev_pop(b))` over `WHERE a IS NOT NULL AND b IS NOT NULL` |
@@ -99,16 +97,20 @@ hall | 20.5 | 3
   is midnight only. `ts::DATE` keeps the time of day and gives wrong groups: a day is `timestamp_floor('d', ts)`.
   `BETWEEN` includes both ends, so write `ts >= a AND ts < b` for a span without its end.
   A filter on the table's time column reads only the partitions it needs: give one whenever you can.
-- **`NULL`.** A comparison is true or false, never unknown: `temp != 20` and `NOT (temp > 20)` keep the rows without a `temp`.
-  Add `AND temp IS NOT NULL` where that matters. `NULL = NULL` is true. Aggregates skip `NULL`.
-- **A `BOOLEAN` that is `NULL`.** `WHERE NOT alarm` finds only the rows that said `false`; `alarm != true` finds those
-  and the ones that said nothing. `count(alarm)` counts the rows that have a value. A column made by a cdb before 1.17
-  has `false` where the value was missing.
-- **Whole numbers.** `7 / 2` is `3`. Write `sum(people)::DOUBLE / count()` for a fraction. `x::LONG` cuts, it does not round.
+- **`NULL`.** As in PostgreSQL, a comparison with `NULL` is `NULL`, and `WHERE` drops the row: `temp != 20` and
+  `NOT (temp > 20)` leave out the rows without a `temp`. To keep them write `temp IS DISTINCT FROM 20`. `NULL = NULL` is
+  `NULL`, and in a join a `NULL` key matches nothing. Aggregates skip `NULL`.
+- **A `BOOLEAN` that is `NULL`.** `WHERE NOT alarm` and `alarm != true` find only the rows that said `false`;
+  `alarm IS NOT TRUE` finds those and the ones that said nothing. `count(alarm)` counts the rows that have a value. A
+  column made by a cdb before 1.17 has `false` where the value was missing.
+- **Whole numbers.** `7 / 2` is `3`. Write `sum(people)::DOUBLE / count()` for a fraction. `x::LONG` rounds: `2.7`
+  becomes `3`; to round down write `floor(x)::LONG`. A `LONG` result out of range is an error.
 - **Grouping.** `GROUP BY` and `ORDER BY` take the names given in `SELECT`; `WHERE` and `HAVING` do not.
-- **Order.** With `ORDER BY x DESC`, `NULL` comes first: leave those rows out before you take the top. Without `ORDER BY`, the
-  order of groups is not fixed. `LIMIT -5` is the last five rows.
-- **Text.** `LIKE 'a%'`, `ILIKE` without regard to case, `||` to join, `split_part(s, '/', -1)` for the last part.
+- **Order.** `NULL` sorts after every value, so with `ORDER BY x DESC` it comes first: write `DESC NULLS LAST` to take
+  the top. Without `ORDER BY`, the order of groups is not fixed. `LIMIT 5 OFFSET 10` is rows 11 to 15, `LIMIT -5` the
+  last five.
+- **Text.** `LIKE 'a%'`, `ILIKE` without regard to case, `||` to join (`NULL` if a part is; `concat(a, b)` skips it),
+  `split_part(s, '/', -1)` for the last part.
 
 ## 4. Time
 

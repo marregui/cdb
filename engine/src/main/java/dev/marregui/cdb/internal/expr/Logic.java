@@ -11,7 +11,8 @@ import dev.marregui.cdb.internal.vector.Vector;
  * {@code and}, {@code or}, {@code not}, the NULL tests, {@code case} and {@code coalesce}. The connectives are
  * three-valued, unlike QuestDB's: a NULL operand gives NULL unless the other one decides the answer, and {@code not} of
  * NULL is NULL. A {@code case} branch whose test is NULL is not taken, and {@code case} without {@code else} gives
- * NULL; {@code coalesce} gives the first operand that is not NULL.
+ * NULL; {@code coalesce} gives the first operand that is not NULL. An operand that fails, as one out of its type's
+ * range does, fails only a row whose answer asks for it ({@link LazyRows}).
  */
 final class Logic {
 
@@ -19,20 +20,22 @@ final class Logic {
     }
 
     static VectorFn connective(final boolean and, final List<Bound> args, final CdbType type, final long nowMicros) {
-        final VectorFn a = Cast.arg(args.get(0), CdbType.BOOLEAN, nowMicros);
-        final VectorFn b = Cast.arg(args.get(1), CdbType.BOOLEAN, nowMicros);
+        final VectorFn[] sides = {Cast.arg(args.get(0), CdbType.BOOLEAN, nowMicros),
+                Cast.arg(args.get(1), CdbType.BOOLEAN, nowMicros)};
         final Vector out = Vector.of(CdbType.BOOLEAN, Page.CAPACITY);
-        return Cast.exact(page -> {
-            final Vector x = a.eval(page);
-            final Vector y = b.eval(page);
-            for (int i = 0, n = page.size; i < n; i++) {
-                final int p = x.getBits(i);
-                final int q = y.getBits(i);
-                final int t = ((p & ~(p >> 1)) | (q & ~(q >> 1))) & 1;
-                out.setBits(i, (byte) (and ? (p | q) & -(p & q & 1) : t | (p | q) & (t - 1)));
+        // the value of the left side that settles the answer
+        final int settled = and ? 0 : 1;
+        return Cast.exact(new LazyRows(args, sides, CdbType.BOOLEAN, (operands, n) -> {
+            final Vector x = operands[0];
+            final Vector y = operands[1];
+            for (int i = 0; i < n; i++) {
+                out.setBits(i, connect(and, x.getBits(i), y.getBits(i)));
             }
             return out;
-        }, CdbType.BOOLEAN, type);
+        }, (row, picked, i) -> {
+            final int p = row.operand(0).getBits(row.at(0));
+            picked.setBits(i, p == settled ? (byte) p : connect(and, p, row.operand(1).getBits(row.at(1))));
+        }), CdbType.BOOLEAN, type);
     }
 
     static VectorFn not(final Bound arg, final CdbType type, final long nowMicros) {
@@ -59,41 +62,51 @@ final class Logic {
         }, CdbType.BOOLEAN, type);
     }
 
-    /** {@code case}: arguments {@code cond1, value1, ..., [else]}; every branch is evaluated, one picked per row. */
+    /**
+     * {@code case}: arguments {@code cond1, value1, ..., [else]}; every branch is evaluated, one picked per row, unless
+     * one fails ({@link LazyRows}).
+     */
     static VectorFn choose(final List<Bound> args, final CdbType type, final long nowMicros) {
         final int branches = args.size() / 2;
-        final VectorFn[] conditions = new VectorFn[branches];
-        final VectorFn[] values = new VectorFn[branches];
+        final boolean otherwise = args.size() % 2 == 1;
+        final VectorFn[] operands = new VectorFn[args.size()];
         for (int b = 0; b < branches; b++) {
-            conditions[b] = Cast.arg(args.get(2 * b), CdbType.BOOLEAN, nowMicros);
-            values[b] = exactArg(args.get(2 * b + 1), type, nowMicros);
+            operands[2 * b] = Cast.arg(args.get(2 * b), CdbType.BOOLEAN, nowMicros);
+            operands[2 * b + 1] = exactArg(args.get(2 * b + 1), type, nowMicros);
         }
-        final VectorFn otherwise = args.size() % 2 == 1 ? exactArg(args.getLast(), type, nowMicros) : null;
-        final Vector[] tests = new Vector[branches];
-        final Vector[] results = new Vector[branches];
+        if (otherwise) {
+            operands[2 * branches] = exactArg(args.getLast(), type, nowMicros);
+        }
         final Vector out = Vector.of(type, Page.CAPACITY);
-        return page -> {
-            for (int b = 0; b < branches; b++) {
-                tests[b] = conditions[b].eval(page);
-                results[b] = values[b].eval(page);
-            }
-            final Vector fallback = otherwise == null ? null : otherwise.eval(page);
+        return new LazyRows(args, operands, type, (evaluated, n) -> {
             out.clear();
-            for (int i = 0, n = page.size; i < n; i++) {
+            for (int i = 0; i < n; i++) {
                 int b = 0;
-                while (b < branches && !tests[b].getBoolean(i)) {
+                while (b < branches && !evaluated[2 * b].getBoolean(i)) {
                     b++;
                 }
                 if (b < branches) {
-                    out.copy(results[b], i, i);
-                } else if (fallback != null) {
-                    out.copy(fallback, i, i);
+                    out.copy(evaluated[2 * b + 1], i, i);
+                } else if (otherwise) {
+                    out.copy(evaluated[2 * branches], i, i);
                 } else {
                     out.setNull(i);
                 }
             }
             return out;
-        };
+        }, (row, picked, i) -> {
+            int b = 0;
+            while (b < branches && !row.operand(2 * b).getBoolean(row.at(2 * b))) {
+                b++;
+            }
+            if (b < branches) {
+                picked.copy(row.operand(2 * b + 1), row.at(2 * b + 1), i);
+            } else if (otherwise) {
+                picked.copy(row.operand(2 * branches), row.at(2 * branches), i);
+            } else {
+                picked.setNull(i);
+            }
+        });
     }
 
     static VectorFn coalesce(final List<Bound> args, final CdbType type, final long nowMicros) {
@@ -101,22 +114,33 @@ final class Logic {
         for (int j = 0; j < values.length; j++) {
             values[j] = exactArg(args.get(j), type, nowMicros);
         }
-        final Vector[] evaluated = new Vector[values.length];
+        final int last = values.length - 1;
         final Vector out = Vector.of(type, Page.CAPACITY);
-        return page -> {
-            for (int j = 0; j < values.length; j++) {
-                evaluated[j] = values[j].eval(page);
-            }
+        return new LazyRows(args, values, type, (evaluated, n) -> {
             out.clear();
-            for (int i = 0, n = page.size; i < n; i++) {
+            for (int i = 0; i < n; i++) {
                 int j = 0;
-                while (j < evaluated.length - 1 && evaluated[j].isNull(i)) {
+                while (j < last && evaluated[j].isNull(i)) {
                     j++;
                 }
                 out.copy(evaluated[j], i, i);
             }
             return out;
-        };
+        }, (row, picked, i) -> {
+            int j = 0;
+            Vector value = row.operand(0);
+            while (j < last && value.isNull(row.at(j))) {
+                j++;
+                value = row.operand(j);
+            }
+            picked.copy(value, row.at(j), i);
+        });
+    }
+
+    // the three-valued answer of two BOOLEANs held as 0, 1 and 3 for NULL
+    private static byte connect(final boolean and, final int p, final int q) {
+        final int t = ((p & ~(p >> 1)) | (q & ~(q >> 1))) & 1;
+        return (byte) (and ? (p | q) & -(p & q & 1) : t | (p | q) & (t - 1));
     }
 
     private static VectorFn exactArg(final Bound arg, final CdbType type, final long nowMicros) {

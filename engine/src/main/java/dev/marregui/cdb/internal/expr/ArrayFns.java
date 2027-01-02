@@ -143,8 +143,11 @@ final class ArrayFns {
         };
     }
 
-    /** The sum up to and with each element, a NULL element adding nothing; LONGs wrap, as {@code +} does. */
-    static VectorFn cumulativeSum(final Bound arg, final long nowMicros) {
+    /**
+     * The sum up to and with each element, a NULL element adding nothing; one of LONGs out of range fails, or comes
+     * round when it {@code wraps}.
+     */
+    static VectorFn cumulativeSum(final Bound arg, final boolean wraps, final long nowMicros) {
         final VectorFn array = Functions.compile(arg, nowMicros);
         final Vector out = Vector.of(arg.type(), Page.CAPACITY);
         return page -> {
@@ -166,7 +169,7 @@ final class ArrayFns {
                 } else {
                     long sum = 0;
                     for (int k = 0; k < n; k++) {
-                        sum = Folds.plus(sum, in.arrayLong(i, k));
+                        sum = plus(sum, in.arrayLong(i, k), wraps);
                         out.appendLong(i, sum);
                     }
                 }
@@ -197,8 +200,17 @@ final class ArrayFns {
         };
     }
 
-    /** The sum of the products of the elements at one position; a NULL product adds nothing. */
-    static VectorFn dotProduct(final List<Bound> args, final CdbType type, final long nowMicros) {
+    /**
+     * The sum of the products of the elements at one position; a NULL product adds nothing. One of LONGs out of range
+     * fails, or comes round when it {@code wraps}.
+     */
+    static VectorFn dotProduct(
+            final List<Bound> args,
+            final boolean wraps,
+            final CdbType type,
+            final long nowMicros
+    ) {
+        final int times = wraps ? Arithmetic.MUL | Arithmetic.WRAPS : Arithmetic.MUL;
         final CdbType arrays = type == CdbType.DOUBLE ? CdbType.DOUBLE_ARRAY : CdbType.LONG_ARRAY;
         final VectorFn left = Cast.arg(args.getFirst(), arrays, nowMicros);
         final VectorFn right = Cast.arg(args.getLast(), arrays, nowMicros);
@@ -222,11 +234,13 @@ final class ArrayFns {
                     out.setDouble(i, sum);
                 } else {
                     long sum = 0;
+                    int rounds = 0;
                     for (int k = 0; k < n; k++) {
-                        sum = Folds.plus(sum,
-                                Arithmetic.longOp(Arithmetic.MUL, a.arrayLong(i, k), b.arrayLong(i, k)));
+                        final long product = Arithmetic.longOp(times, a.arrayLong(i, k), b.arrayLong(i, k));
+                        rounds += rounds(sum, product);
+                        sum += Folds.isValue(product) ? product : 0L;
                     }
-                    out.setLong(i, sum);
+                    out.setLong(i, wraps ? sum : total(sum, rounds, "dot_product"));
                 }
             }
             return out;
@@ -443,8 +457,11 @@ final class ArrayFns {
         };
     }
 
-    /** The sum of the elements, a NULL one adding nothing, so that an array of none gives 0; LONGs wrap as in +. */
-    static VectorFn sum(final Bound arg, final CdbType type, final long nowMicros) {
+    /**
+     * The sum of the elements, a NULL one adding nothing, so that an array of none gives 0; one of LONGs out of range
+     * fails, or comes round when it {@code wraps}.
+     */
+    static VectorFn sum(final Bound arg, final boolean wraps, final CdbType type, final long nowMicros) {
         final VectorFn array = Functions.compile(arg, nowMicros);
         final Vector out = Vector.of(type, Page.CAPACITY);
         return page -> {
@@ -463,14 +480,35 @@ final class ArrayFns {
                     out.setDouble(i, sum);
                 } else {
                     long sum = 0;
+                    int rounds = 0;
                     for (int k = 0; k < n; k++) {
-                        sum = Folds.plus(sum, in.arrayLong(i, k));
+                        final long value = in.arrayLong(i, k);
+                        rounds += rounds(sum, value);
+                        sum += Folds.isValue(value) ? value : 0L;
                     }
-                    out.setLong(i, sum);
+                    out.setLong(i, wraps ? sum : total(sum, rounds, "array_sum"));
                 }
             }
             return out;
         };
+    }
+
+    private static long plus(final long sum, final long value, final boolean wraps) {
+        return wraps && Folds.isValue(value) ? sum + value : Folds.plus(sum, value);
+    }
+
+    // 1 when sum + value comes round past the largest LONG, -1 past the smallest, else 0; a NULL value adds nothing
+    private static int rounds(final long sum, final long value) {
+        final long next = sum + value;
+        return Folds.isValue(value) && ((sum ^ next) & (value ^ next)) < 0L ? value < 0L ? -1 : 1 : 0;
+    }
+
+    // the sum of values that came round as often one way as the other is right, unless it is the NULL
+    private static long total(final long sum, final int rounds, final String function) {
+        if (rounds != 0 || sum == Vector.NULL_LONG) {
+            throw OutOfRange.ofTotal(function);
+        }
+        return sum;
     }
 
     private static boolean hasElement(final Vector in, final int i, final int k) {

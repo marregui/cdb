@@ -18,10 +18,8 @@ import dev.marregui.cdb.internal.vector.SymbolDictionary;
 import dev.marregui.cdb.internal.vector.Vector;
 
 /**
- * The input sorted by its keys, stable; NULLs first ascending, last descending (a descending key reverses the
- * ascending order), except a DOUBLE NULL, which QuestDB orders as the largest value (its NaN): last ascending, first
- * descending; text by {@link String#compareTo}. The first {@link #next()} reads the whole input and closes it, then
- * pages are emitted.
+ * The input sorted by its keys, stable; the NULLs of a key where the key puts them, text by {@link String#compareTo}.
+ * The first {@link #next()} reads the whole input and closes it, then pages are emitted.
  *
  * <p>With a limit of k, at least 0, only the first k rows of that order are kept and emitted: the first k input rows
  * are buffered as read; from row k + 1 on they form a max-heap (the row that sorts last at the root, ties broken by
@@ -42,6 +40,7 @@ final class SortCursor implements Cursor {
     private final int[] plainColumns;
     private final int[] keyColumns;
     private final boolean[] descending;
+    private final boolean[] nullsLargest;
     // the rows to keep, -1 for all
     private final int limit;
     // the bounds the kept rows put on the first key, shared with the other frames' sorts; null for none
@@ -87,9 +86,11 @@ final class SortCursor implements Cursor {
         plainColumns = Rows.columns(child.fields(), false);
         keyColumns = new int[keys.size()];
         descending = new boolean[keys.size()];
+        nullsLargest = new boolean[keys.size()];
         for (int k = 0; k < keyColumns.length; k++) {
             keyColumns[k] = keys.get(k).column();
             descending[k] = keys.get(k).descending();
+            nullsLargest[k] = keys.get(k).nullsLargest();
         }
         // a buffer holds fewer than 2^31 rows, so a larger limit keeps them all
         this.limit = limit < 0 || limit > Integer.MAX_VALUE ? -1 : (int) limit;
@@ -299,18 +300,21 @@ final class SortCursor implements Cursor {
         return heap;
     }
 
-    // no row whose first key sorts after that of row worst, the last of limit held rows, is among the first limit
+    // no row whose first key sorts after that of row worst, the last of limit held rows, is among the first limit. A
+    // scan keeps every NULL whatever the bounds are: those leave out values alone
     private void narrow(final int worst) {
         final Vector key = rows.pageOf(worst).columns[keyColumns[0]];
         final int row = worst & Rows.ROW_MASK;
-        if (key.type == CdbType.DOUBLE) {
-            // a NULL, the largest value, narrows nothing: ascending every number sorts before it, descending every
-            // number after it, and those are left to the heap
+        if (key.isNull(row)) {
+            // NULLs first: no value can enter any more. NULLs last: every value still can
+            if (descending[0] == nullsLargest[0]) {
+                bound.narrowToNulls();
+            }
+        } else if (key.type == CdbType.DOUBLE) {
             final double value = key.getDouble(row);
             bound.narrow(descending[0] ? value : Double.NEGATIVE_INFINITY,
                     descending[0] ? Double.POSITIVE_INFINITY : value);
         } else {
-            // a NULL is the smallest long, which is also where it sorts
             final long value = key.getLong(row);
             bound.narrow(descending[0] ? value : Long.MIN_VALUE, descending[0] ? Long.MAX_VALUE : value);
         }
@@ -434,7 +438,7 @@ final class SortCursor implements Cursor {
     private int compare(final Page px, final int rx, final Page py, final int ry) {
         for (int k = 0; k < keyColumns.length; k++) {
             final int c = keyColumns[k];
-            final int r = Rows.sortCompare(px.columns[c], rx, py.columns[c], ry);
+            final int r = Rows.sortCompare(px.columns[c], rx, py.columns[c], ry, nullsLargest[k]);
             if (r != 0) {
                 return descending[k] ? -r : r;
             }

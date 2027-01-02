@@ -10,7 +10,7 @@ import dev.marregui.cdb.internal.plan.Plan;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-/// [SortCursor] with a limit answers exactly the first rows of the full stable sort, NULLs where QuestDB puts them,
+/// [SortCursor] with a limit answers exactly the first rows of the full stable sort, NULLs where each key puts them,
 /// checked against the whole-input sort of [ReferenceCursors] over random rows with ties and NULLs.
 class SortCursorTopKTest {
 
@@ -21,16 +21,18 @@ class SortCursorTopKTest {
     void longKeyMatchesTheFullSort() {
         final Random random = ReferenceCursors.random("longKeyMatchesTheFullSort");
         for (int i = 0; i < CASES; i++) {
-            check(random, List.of(new Plan.SortKey(2, random.nextBoolean())), limit(random, 0));
+            check(random, List.of(new Plan.SortKey(2, random.nextBoolean(), random.nextBoolean())),
+                    limit(random, 0));
         }
     }
 
-    /// One DOUBLE key, whose NULL sorts above every number, with many NULLs.
+    /// One DOUBLE key, with many NULLs.
     @Test
     void doubleKeyWithNullsMatchesTheFullSort() {
         final Random random = ReferenceCursors.random("doubleKeyWithNullsMatchesTheFullSort");
         for (int i = 0; i < CASES; i++) {
-            check(random, List.of(new Plan.SortKey(3, random.nextBoolean())), limit(random, 0));
+            check(random, List.of(new Plan.SortKey(3, random.nextBoolean(), random.nextBoolean())),
+                    limit(random, 0));
         }
     }
 
@@ -40,8 +42,8 @@ class SortCursorTopKTest {
         final Random random = ReferenceCursors.random("severalKeysMatchTheFullSort");
         for (int i = 0; i < CASES; i++) {
             final List<Plan.SortKey> keys = new ArrayList<>();
-            keys.add(new Plan.SortKey(random.nextBoolean() ? 1 : 5, random.nextBoolean()));
-            keys.add(new Plan.SortKey(4, random.nextBoolean()));
+            keys.add(new Plan.SortKey(random.nextBoolean() ? 1 : 5, random.nextBoolean(), random.nextBoolean()));
+            keys.add(new Plan.SortKey(4, random.nextBoolean(), random.nextBoolean()));
             if (random.nextBoolean()) {
                 keys.add(new Plan.SortKey(0, random.nextBoolean()));
             }

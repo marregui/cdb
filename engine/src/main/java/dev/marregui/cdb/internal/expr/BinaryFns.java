@@ -36,8 +36,8 @@ final class BinaryFns {
     private BinaryFns() {
     }
 
-    /** The bytes of {@code args}, BINARY values all, one after the other; NULL adds none, as in a text's. */
-    static VectorFn concat(final List<Bound> args, final long nowMicros) {
+    /** The bytes of {@code args}, BINARY values all, one after the other, with {@link TextFns#concat}'s NULL. */
+    static VectorFn concat(final List<Bound> args, final boolean strict, final long nowMicros) {
         final VectorFn[] parts = new VectorFn[args.size()];
         for (int j = 0; j < parts.length; j++) {
             parts[j] = Functions.compile(args.get(j), nowMicros);
@@ -50,6 +50,10 @@ final class BinaryFns {
             }
             out.clear();
             for (int i = 0, n = page.size; i < n; i++) {
+                if (strict && TextFns.anyNull(evaluated, i)) {
+                    out.setNull(i);
+                    continue;
+                }
                 long length = 0L;
                 for (final Vector part : evaluated) {
                     length += Math.max(0, part.binaryLength(i));

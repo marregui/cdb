@@ -24,10 +24,11 @@ import dev.marregui.cdb.internal.vector.Vector;
  * inner, left and cross joins: the left's columns, then the right's; on null for cross. The first {@link #next()}
  * reads the whole right input and closes it; the left streams. Rows come out in left order, and for one left row in
  * right order. A left row with no match is padded with NULLs in a left join. {@link #open} hash-joins an {@code on}
- * that is one {@code =} between an expression of the left and one of the right, NULL matching NULL as in QuestDB;
- * every other {@code on} is evaluated per left row over each page of the right. A cancel ends the join however few rows
- * match: the query's context is checked at each page of a nested loop and every {@link #CHECK_STEPS} steps along the
- * chains.
+ * that is one {@code =} or {@code not_distinct_from} between an expression of the left and one of the right: a NULL key
+ * matches nothing under the first, and NULL under the second. Every other {@code on} is evaluated per left row over
+ * each page of the right. A cancel ends the join however few rows match: the query's context is checked at each page of
+ * a nested loop and every {@link #CHECK_STEPS} steps along the chains. Where a left row, or the condition for a pair,
+ * has a value out of its type's range, the pairs before it come first, and the error when the next is asked for.
  */
 final class JoinCursor implements Cursor {
 
@@ -36,6 +37,7 @@ final class JoinCursor implements Cursor {
 
     private final QueryContext ctx;
     private final Cursor left;
+    private final RangedInput lefts;
     /** The right input, read whole at the first {@link #next()}; null when the right was built by the caller. */
     private final Cursor right;
     private final Kind kind;
@@ -77,6 +79,8 @@ final class JoinCursor implements Cursor {
     /** Nested loop: the right page and row the current left row resumes at. */
     private int rightPage;
     private int rightRow;
+    /** Nested loop: the rows of the right page whose pairs are decided, from its first. */
+    private int decided;
     private boolean evaluated;
     private boolean done;
 
@@ -104,6 +108,7 @@ final class JoinCursor implements Cursor {
     ) {
         this.ctx = ctx;
         this.left = left;
+        lefts = new RangedInput(left);
         this.right = right;
         this.shared = shared;
         this.on = on;
@@ -209,7 +214,7 @@ final class JoinCursor implements Cursor {
     @Override
     public Page next() {
         if (done) {
-            return null;
+            return lefts.end(null);
         }
         if (rows == null) {
             if (shared == null) {
@@ -223,15 +228,15 @@ final class JoinCursor implements Cursor {
         while (true) {
             if (page == null) {
                 // the packer copies a row's values out, and the page is done before the next one is asked for
-                page = left.borrow();
+                page = lefts.borrow();
+                if (page != null && leftKey != null) {
+                    page = lefts.upTo(page, this::key);
+                }
                 if (page == null) {
                     return finish();
                 }
                 row = 0;
                 rowStarted = false;
-                if (leftKey != null) {
-                    leftKeys = leftKey.eval(page);
-                }
             }
             final Page in = page;
             while (row < in.size) {
@@ -239,6 +244,10 @@ final class JoinCursor implements Cursor {
                     startRow();
                 }
                 if (leftKey != null ? hashRow() : loopRow()) {
+                    if (on != null && lefts.isStopped()) {
+                        // at a pair of this row: a left that stopped itself gave no page after
+                        return finish();
+                    }
                     if (!matched && kind == Kind.LEFT) {
                         packer.appendJoined(in, row, null, 0);
                     }
@@ -283,16 +292,19 @@ final class JoinCursor implements Cursor {
     }
 
     /**
-     * The two sides' keys of a hash join when {@code on} is one {@code =} between an expression that reads only the
-     * left's columns and one that reads only the right's, whose values are stored alike and are not JSON, which
-     * compares by value; else null. A TIMESTAMP key and a TIMESTAMP_NS key hold their instants in different units, so
-     * their equality converts and is left to the compiled condition. Keys that are not both columns must never fail
-     * ({@link Functions#neverFails}): the hash join computes a side's keys where the other side has no row to pair
-     * them with, which the nested loop does not.
+     * The two sides' keys of a hash join when {@code on} is one {@code =} or {@code not_distinct_from} between an
+     * expression that reads only the left's columns and one that reads only the right's, whose values are stored
+     * alike and are not JSON, which compares by value; else null. A TIMESTAMP key and a TIMESTAMP_NS key hold
+     * their instants in different units, so their equality converts and is left to the compiled condition. Keys
+     * that are not both columns must never fail ({@link Functions#neverFails}): the hash join computes a side's keys
+     * where the other side has no row to pair them with, which the nested loop does not.
      */
     private static Keys keys(final List<Field> leftFields, final List<Field> rightFields, final Bound on) {
-        if (!(on instanceof Bound.Call(final String function, final List<Bound> args, _)) || !"=".equals(function)
-                || args.size() != 2) {
+        if (!(on instanceof Bound.Call(final String function, final List<Bound> args, final CdbType type))) {
+            return null;
+        }
+        final boolean nullMatches = "not_distinct_from".equals(function);
+        if (!nullMatches && !"=".equals(function) || args.size() != 2) {
             return null;
         }
         final int width = leftFields.size();
@@ -300,15 +312,16 @@ final class JoinCursor implements Cursor {
         final Bound b = args.getLast();
         final Keys keys;
         if (reads(a, 0, width) && reads(b, width, width + rightFields.size())) {
-            keys = new Keys(a, b);
+            keys = new Keys(a, b, nullMatches);
         } else if (reads(b, 0, width) && reads(a, width, width + rightFields.size())) {
-            keys = new Keys(b, a);
+            keys = new Keys(b, a, nullMatches);
         } else {
             return null;
         }
         final boolean columns = a instanceof Bound.Column && b instanceof Bound.Column;
-        return hashable(keys.left().type(), keys.right().type())
-                && (columns || keys.right().type() != CdbType.JSON && Functions.neverFails(on)) ? keys : null;
+        // either function takes the same operands, and fails for the same
+        return hashable(keys.left().type(), keys.right().type()) && (columns || keys.right().type() != CdbType.JSON
+                && Functions.neverFails(new Bound.Call("=", args, type))) ? keys : null;
     }
 
     /** True when {@code b} reads a column, and only columns {@code from} to {@code to}, the last not included. */
@@ -325,7 +338,8 @@ final class JoinCursor implements Cursor {
 
     /**
      * Reads the whole of {@code right} and closes it; for a hash join ({@code keys} not null) computes its rows' keys
-     * and chains the rows. {@code leftWidth} is the index of the right's first column in {@code keys}.
+     * and chains the rows, those with a NULL key only when NULL matches: no left row looks at the others, NULL being
+     * the same as no value. {@code leftWidth} is the index of the right's first column in {@code keys}.
      */
     private static Table build(final Cursor right, final Keys keys, final int leftWidth, final long nowMicros) {
         final RowsBuffer buffer = new RowsBuffer(right.fields());
@@ -367,7 +381,40 @@ final class JoinCursor implements Cursor {
             chain[r] = heads[bucket];
             heads[bucket] = r + 1;
         }
+        if (!keys.nullMatches()) {
+            unchainNulls(keyRows, keyColumn, keys.right().type(), heads, chain);
+        }
         return new Table(buffer, keyRows, keyColumn, heads, chain, mask, index);
+    }
+
+    // takes the rows with a NULL key out of their one chain, as a test of each row would cost every join
+    private static void unchainNulls(
+            final RowsBuffer keyRows,
+            final int keyColumn,
+            final CdbType type,
+            final int[] heads,
+            final int[] chain
+    ) {
+        final Vector none = Vector.of(type, 1);
+        none.setNull(0);
+        final int bucket = (int) Rows.hash(none, 0) & heads.length - 1;
+        int last = 0;
+        for (int at = heads[bucket]; at != 0; at = chain[at - 1]) {
+            if (keyRows.pageOf(at - 1).columns[keyColumn].isNull(at - 1 & Rows.ROW_MASK)) {
+                continue;
+            }
+            if (last == 0) {
+                heads[bucket] = at;
+            } else {
+                chain[last - 1] = at;
+            }
+            last = at;
+        }
+        if (last == 0) {
+            heads[bucket] = 0;
+        } else {
+            chain[last - 1] = 0;
+        }
     }
 
     private void adopt(final Table table) {
@@ -405,7 +452,13 @@ final class JoinCursor implements Cursor {
         rows = null;
         keyRows = null;
         closeInputs();
-        return packer.flush();
+        return lefts.end(packer.flush());
+    }
+
+    // in, with the key of each row
+    private Page key(final Page in) {
+        leftKeys = leftKey.eval(in);
+        return in;
     }
 
     private void startRow() {
@@ -455,7 +508,10 @@ final class JoinCursor implements Cursor {
         return true;
     }
 
-    /** Emits the current left row's matches until the packer fills; true once the row has no more. */
+    /**
+     * Emits the current left row's matches until the packer fills; true once the row has no more, or none before the
+     * pair the condition failed for.
+     */
     private boolean loopRow() {
         while (rightPage < rows.pageCount()) {
             final Page rp = rows.page(rightPage);
@@ -465,7 +521,7 @@ final class JoinCursor implements Cursor {
                 evaluated = true;
                 rightRow = 0;
             }
-            while (rightRow < rp.size) {
+            while (rightRow < decided) {
                 final int r = rightRow++;
                 if (on == null || matches[r]) {
                     packer.appendJoined(page, row, rp, r);
@@ -475,6 +531,9 @@ final class JoinCursor implements Cursor {
                     }
                 }
             }
+            if (decided < rp.size) {
+                return true;
+            }
             rightPage++;
             evaluated = false;
         }
@@ -482,6 +541,7 @@ final class JoinCursor implements Cursor {
     }
 
     private void evaluate(final Page rp) {
+        decided = rp.size;
         if (on == null) {
             return;
         }
@@ -489,13 +549,20 @@ final class JoinCursor implements Cursor {
             probe.columns[c] = rp.columns[c - leftWidth];
         }
         probe.size = rp.size;
-        final Vector result = on.eval(probe);
+        final Page pairs = lefts.upTo(probe, this::decide);
+        decided = pairs == null ? 0 : pairs.size;
+    }
+
+    // pairs, with the condition's answer for each
+    private Page decide(final Page pairs) {
+        final Vector result = on.eval(pairs);
         if (result.type != CdbType.BOOLEAN) {
             throw new CdbException("cannot join on a condition that is not BOOLEAN [type=" + result.type + "]", -1);
         }
-        for (int i = 0, n = rp.size; i < n; i++) {
+        for (int i = 0, n = pairs.size; i < n; i++) {
             matches[i] = result.getBoolean(i);
         }
+        return pairs;
     }
 
     private enum Kind {
@@ -507,10 +574,11 @@ final class JoinCursor implements Cursor {
     /**
      * The two sides' keys of a hash join, both over the join's columns: the left's, then the right's.
      *
-     * @param left  the key of a left row
-     * @param right the key of a right row
+     * @param left        the key of a left row
+     * @param right       the key of a right row
+     * @param nullMatches whether NULL matches NULL; else a NULL key matches nothing
      */
-    private record Keys(Bound left, Bound right) {
+    private record Keys(Bound left, Bound right, boolean nullMatches) {
     }
 
     /**
@@ -774,7 +842,7 @@ final class JoinCursor implements Cursor {
         /**
          * Lets the left's scans leave out the keys outside the lowest and highest of column {@code keyColumn} of
          * {@code keyRows}, which match no row of an inner join; {@code column} is the left's key. A NULL key still
-         * comes through, as NULL matches NULL; with only NULL keys on the right, no other key does. DOUBLE keys are
+         * comes through, as some joins match it; with only NULL keys on the right, no other key does. DOUBLE keys are
          * not bounded, nor is a key the left computes.
          */
         static void boundLeft(
@@ -820,7 +888,10 @@ final class JoinCursor implements Cursor {
             return new JoinCursor(rows, null, built, kind, compiled, keys, nowMicros, fields, left.context());
         }
 
-        /** Frame {@code frame}'s rows joined to {@code built}, on any thread; no pages past a bound. */
+        /**
+         * Frame {@code frame}'s rows joined to {@code built}, on any thread; no pages past a bound, or when a row has
+         * a value out of its range: joined by the consumer, the rows before it come first.
+         */
         private Output pages(final Table built, final int frame) {
             final QueryContext ctx = left.context();
             final List<Page> out = new ArrayList<>();
@@ -840,6 +911,10 @@ final class JoinCursor implements Cursor {
                     rows += page.size;
                     out.add(page);
                 }
+            } catch (final CdbException e) {
+                RangeStop.ofRange(e);
+                aheadPages.remove(bytes);
+                return new Output(frame, null, out.size());
             }
             return new Output(frame, out, out.size());
         }
@@ -848,7 +923,7 @@ final class JoinCursor implements Cursor {
          * A frame's join as its job hands it to the consumer.
          *
          * @param frame the frame's index
-         * @param pages its pages, or null when it joins to more than a job keeps
+         * @param pages its pages, or null when the consumer joins it: more rows than a job keeps, or one that fails
          * @param held the most pages the job held at once
          */
         private record Output(int frame, List<Page> pages, int held) {

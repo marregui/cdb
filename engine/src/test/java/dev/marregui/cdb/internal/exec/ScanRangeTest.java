@@ -76,13 +76,13 @@ class ScanRangeTest {
         return new Plan.ScanTerm(3, op, Long.MIN_VALUE, Double.NaN, value);
     }
 
-    /// The rows every term keeps, as the kernels' contract keeps them: a NULL always for a numeric term, only for `!=`
-    /// for a text one (text terms are exact), else the comparison's answer.
+    /// The rows every term keeps, as the kernels' contract keeps them: a NULL always for a numeric term, never for a
+    /// text one (text terms are exact), else the comparison's answer.
     private static boolean keeps(final List<Object> row, final List<Plan.ScanTerm> terms) {
         for (final Plan.ScanTerm t : terms) {
             final Object v = row.get(t.column());
             if (v == null) {
-                if (t.textValue() != null && t.op() != Compare.NE) {
+                if (t.textValue() != null) {
                     return false;
                 }
                 continue;
@@ -226,8 +226,8 @@ class ScanRangeTest {
         }
     }
 
-    /// SYMBOL terms are exact: `=` keeps the matching rows, `!=` the others and every NULL; an absent symbol matches no
-    /// row.
+    /// SYMBOL terms are exact: `=` keeps the matching rows, `!=` the other values, neither a NULL; an absent symbol
+    /// matches no row.
     @Test
     void textTermsAreExactAndAbsentSymbolsMatchNothing() {
         final long[] ts = {0, 1, 2, 3, 4};
@@ -236,11 +236,11 @@ class ScanRangeTest {
         assertThat(xs(parts, scan(Long.MIN_VALUE, Long.MAX_VALUE, List.of(textTerm(Compare.EQ, "a")), false)))
                 .containsExactly(0L, 3L);
         assertThat(xs(parts, scan(Long.MIN_VALUE, Long.MAX_VALUE, List.of(textTerm(Compare.NE, "a")), false)))
-                .containsExactly(1L, 2L, 4L);
+                .containsExactly(2L, 4L);
         assertThat(xs(parts, scan(Long.MIN_VALUE, Long.MAX_VALUE, List.of(textTerm(Compare.EQ, "zz")), false)))
                 .isEmpty();
         assertThat(xs(parts, scan(Long.MIN_VALUE, Long.MAX_VALUE, List.of(textTerm(Compare.NE, "zz")), true)))
-                .containsExactly(4L, 3L, 2L, 1L, 0L);
+                .containsExactly(4L, 3L, 2L, 0L);
     }
 
     /// Terms intersect across 1,024-row chunks and partition ends, the rows a full page leaves of a chunk come in the

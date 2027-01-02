@@ -52,9 +52,9 @@ when it looks for parameters like `$1` in a text, so both agree on what is JSON.
 `Parser` has one method per rule of the grammar, and the methods call each other. This is called *recursive descent*.
 It looks at the next token, sometimes at a few more, and never goes back.
 
-`statement()` looks at the first word: `create`, `update`, `insert` and so on lead to a method each. Everything else
-is a query. A query goes down through `with`, `ordered` (`ORDER BY` and `LIMIT`), `union`, `intersect`, `operand` and
-`select`. Because `intersect` is called by `union`, `a UNION b INTERSECT c` means `a UNION (b INTERSECT c)`.
+`statement()` looks at the first word: `create`, `update`, `insert` and so on lead to a method each. Everything else is
+a query. A query goes down through `with`, `ordered` (`ORDER BY`, `LIMIT` and `OFFSET`), `union`, `intersect`, `operand`
+and `select`. Because `intersect` is called by `union`, `a UNION b INTERSECT c` means `a UNION (b INTERSECT c)`.
 
 After the statement there may be one semicolon and then nothing. `SELECT 1; SELECT 2` is refused: cdb runs one
 statement at a time.
@@ -66,6 +66,8 @@ planner sees fewer kinds:
 |---|---|
 | `trades` | `SELECT * FROM trades` |
 | `a <> b` | the operator `!=` |
+| `a IS DISTINCT FROM b`, `a IS NOT TRUE` | the operator `distinct_from`; with a second operand of `TRUE` |
+| `a BETWEEN SYMMETRIC b AND c` | a call of `between_symmetric` |
 | `information_schema.columns` | a table function with that name |
 | `json_any(doc, x => x > lim)` | a call of `doc`, the compiled condition (a `JsonPredicate`), and the column `lim` |
 

@@ -29,11 +29,14 @@ class FunctionsCannotFailTest {
             "and", "or", "not", "is_null", "is_not_null", "case", "coalesce", "cast", "timestamp", "||", "concat",
             "replace", "length", "upper", "lower", "hour", "json_type", "json_array_length", "array element",
             "array literal", "array slice", "array_avg", "array_count", "array_cum_sum", "array_max", "array_min",
-            "array_position", "array_sum");
-    private static final Set<String> ON_CONSTANT = Set.of("like", "ilike", "dateadd");
+            "array_position", "array_sum", "wrapping_add", "wrapping_sub", "wrapping_mul", "wrapping_neg",
+            "wrapping_array_sum", "wrapping_array_cum_sum", "round_half_up", "truncating_cast");
+    private static final Set<String> ON_CONSTANT = Set.of("like", "ilike", "dateadd", "wrapping_dateadd");
     private static final Set<String> CAN_FAIL = Set.of("=", "!=", "<", "<=", ">", ">=", "in", "not_in", "in_query",
             "each_query",
-            "between", "dim_length", "dot_product", "substring", "to_str", "json_extract", "json_extract_json",
+            "between", "between_symmetric", "distinct_from", "not_distinct_from",
+            "dim_length", "dot_product", "wrapping_dot_product",
+            "substring", "to_str", "json_extract", "json_extract_json",
             "json_exists", "json_any", "json_all", "json_filter", "json_array", "json_object",
             "json_object absent on null", "json_member", "split_part",
             "json_contains", "json_remove", "json_scalar", "json_schema_errors",
@@ -77,9 +80,11 @@ class FunctionsCannotFailTest {
             assertThat(Functions.cannotFail(call(like, text, text))).as(like).isTrue();
             assertThat(Functions.cannotFail(call(like, text, constant("a\\")))).as(like).isFalse();
         }
-        assertThat(Functions.cannotFail(call("dateadd", constant("d"), x, x))).isTrue();
-        assertThat(Functions.cannotFail(call("dateadd", constant("q"), x, x))).isFalse();
-        assertThat(Functions.cannotFail(call("dateadd", text, x, x))).isFalse();
+        for (final String shift : new String[] {"dateadd", "wrapping_dateadd"}) {
+            assertThat(Functions.cannotFail(call(shift, constant("d"), x, x))).as(shift).isTrue();
+            assertThat(Functions.cannotFail(call(shift, constant("q"), x, x))).as(shift).isFalse();
+            assertThat(Functions.cannotFail(call(shift, text, x, x))).as(shift).isFalse();
+        }
     }
 
     /// Arithmetic that cannot fail over numbers can over arrays, whose lengths may differ.

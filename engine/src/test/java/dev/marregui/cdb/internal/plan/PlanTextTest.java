@@ -43,6 +43,20 @@ class PlanTextTest {
                 .contains("Input b EXACT bucket=none before=1us after=2us\n");
     }
 
+    /// A sort and a window say where a key's NULLs go when that is not the place of the largest value.
+    @Test
+    void aKeySaysWhereItsNullsGo() {
+        final List<Field> fields = List.of(new Field("x", CdbType.LONG));
+        final Plan source = new Plan.Source("some", List.of(), fields);
+        final List<Plan.SortKey> keys = List.of(new Plan.SortKey(0, false), new Plan.SortKey(0, true),
+                new Plan.SortKey(0, false, true), new Plan.SortKey(0, true, false));
+        final String text = "$0, $0 desc, $0 NULLS FIRST, $0 desc NULLS LAST";
+        assertThat(PlanText.of(new Plan.Sort(source, keys, -1))).contains(text);
+        assertThat(PlanText.of(new Plan.Window(source, List.of(new Bound.WindowCall("row_number", List.of(),
+                List.of(), keys, CdbType.LONG)), List.of(fields.getFirst(), new Field("r", CdbType.LONG)))))
+                .contains(text);
+    }
+
     /// A limit without an end says so, and an aggregate over distinct values names them so.
     @Test
     void anOpenLimitAndADistinctAggregateSaySo() {
@@ -54,6 +68,18 @@ class PlanTextTest {
         assertThat(PlanText.of(new Plan.Aggregate(source, List.of(), List.of(
                 new Bound.Agg("sum", x, true, CdbType.DOUBLE), new Bound.Agg("sum", x, false, CdbType.DOUBLE)),
                 fields))).contains("sum(distinct $0)").contains("sum($0)");
+    }
+
+    /// A join shows its condition with the operator it was written with, by which a NULL key matches or not.
+    @Test
+    void aJoinShowsTheOperatorOfItsKeys() {
+        final List<Field> fields = List.of(new Field("x", CdbType.LONG), new Field("y", CdbType.LONG));
+        final Plan left = new Plan.Source("a", List.of(), fields.subList(0, 1));
+        final Plan right = new Plan.Source("b", List.of(), fields.subList(1, 2));
+        final List<Bound> keys = List.of(new Bound.Column(0, CdbType.LONG), new Bound.Column(1, CdbType.LONG));
+        assertThat(PlanText.of(new Plan.Join(left, right, "left",
+                new Bound.Call("not_distinct_from", keys, CdbType.BOOLEAN), -1, fields)))
+                .startsWith("Join left on not_distinct_from($0, $1)\n");
     }
 
     /// A constant TIMESTAMP is shown as its instant, and any other value as it is.

@@ -74,7 +74,7 @@ class JoinKeyBoundTest {
     }
 
     /// Inner and left joins by LONG, timestamp and DOUBLE keys, with NULL keys on both sides, on one side, and only
-    /// NULL keys on the right, over a plain, a filtered and a projected left.
+    /// NULL keys on the right, over a plain, a filtered and a projected left, NULL matching nothing and NULL.
     @Test
     void answersWhatTheSerialJoinAnswers() {
         for (final String sql : List.of(
@@ -87,16 +87,30 @@ class JoinKeyBoundTest {
                 "SELECT * FROM (SELECT i, k FROM l WHERE i % 3 = 0) a JOIN r ON a.k = r.k",
                 "SELECT * FROM (SELECT i, k + 5 q FROM l) a JOIN r ON a.q = r.k")) {
             final Plan plan = ParallelRows.plan(store, sql, NOW);
-            final ParallelRows.Answer want = ParallelRows.drain(SerialPlans.open(plan, store, NOW));
-            assertThat(want.rows()).as(sql).isPositive();
-            for (final int threads : POOLS) {
-                try (final QueryPool pool = QueryPool.of(threads)) {
-                    final Cursor got = Executor.open(plan, store, NOW, new QueryContext(null, pool));
-                    assertThat(ParallelRows.drain(got).differenceFrom(want, false)).as("%s pool=%d", sql, threads)
-                            .isNull();
-                }
+            final int rows = check(sql, plan);
+            final int rowsWithNull = check(sql + ", NULL matching", JoinTerms.nullMatching(plan));
+            if (sql.contains("k IS NULL")) {
+                assertThat(rows).as(sql).isZero();
+                assertThat(rowsWithNull).as(sql).isPositive();
+            } else {
+                assertThat(rows).as(sql).isPositive();
+                // neither side has a NULL time, and one right has no NULL key
+                assertThat(rowsWithNull > rows).as(sql).isNotEqualTo(sql.contains("l.ts") || sql.contains("NOT NULL"));
             }
         }
+    }
+
+    /// The rows `plan` gives serially, which it gives at every pool size too.
+    private static int check(final String name, final Plan plan) {
+        final ParallelRows.Answer want = ParallelRows.drain(SerialPlans.open(plan, store, NOW));
+        for (final int threads : POOLS) {
+            try (final QueryPool pool = QueryPool.of(threads)) {
+                final Cursor got = Executor.open(plan, store, NOW, new QueryContext(null, pool));
+                assertThat(ParallelRows.drain(got).differenceFrom(want, false)).as("%s pool=%d", name, threads)
+                        .isNull();
+            }
+        }
+        return want.rows();
     }
 
     /// The inner join reads a small part of the left's rows, the left join all of them.

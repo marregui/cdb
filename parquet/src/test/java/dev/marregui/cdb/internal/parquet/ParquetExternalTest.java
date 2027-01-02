@@ -202,9 +202,9 @@ class ParquetExternalTest {
         final CdbResult rows = cdb.run("SELECT s, count(*) FROM read_parquet('f.parquet') GROUP BY s ORDER BY s");
 
         assertThat(rows.rowCount()).isEqualTo(3);
-        assertThat(rows.isNull(0, 0)).isTrue();
-        assertThat(rows.getText(1, 0)).isEqualTo("a");
-        assertThat(rows.getText(2, 0)).isEqualTo("b");
+        assertThat(rows.getText(0, 0)).isEqualTo("a");
+        assertThat(rows.getText(1, 0)).isEqualTo("b");
+        assertThat(rows.isNull(2, 0)).isTrue();
         for (int i = 0; i < rows.rowCount(); i++) {
             assertThat(rows.getLong(i, 1)).isEqualTo(100L);
         }

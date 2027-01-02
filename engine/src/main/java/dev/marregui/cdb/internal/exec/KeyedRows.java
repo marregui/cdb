@@ -12,8 +12,9 @@ import dev.marregui.cdb.internal.vector.Vector;
 /**
  * The rows of one side of a join by key: each key has a number, and its rows are one run, in input order. A row is
  * named by its page and its row in it, {@link #pageOf} and {@link Rows#ROW_MASK}. Rows without a time are left out, as
- * they match nothing. Not changed once built, so the other side's rows find their key on several threads, each with a
- * {@link Lookup} of its own.
+ * they match nothing, and a key with NULL in a column where NULL matches nothing has an empty run; in any other, NULL
+ * is a value like the rest. Not changed once built, so the other side's rows find their key on several threads, each
+ * with a {@link Lookup} of its own.
  */
 final class KeyedRows {
 
@@ -36,28 +37,37 @@ final class KeyedRows {
     // the key columns of the other side's rows
     private final int[] askedKeys;
     private final int[] keys;
+    // those of them in which NULL matches nothing
+    private final int[] keysWithoutNull;
     private final List<Page> pages;
     // one row of each key, to compare a key with
     private int[] firstRows;
     private int groups;
-    // the runs: key g's rows are at starts[g] to starts[g + 1] of rowOf and timeInUnit
+    // the runs: key g's rows are at starts[g] to starts[g + 1] of rowOf and timeInUnit; after the last run are the rows
+    // of the keys that match nothing
     private int[] rowOf;
     // a key's number plus one, 0 for an empty slot
     private int[] slots = new int[INITIAL_SLOTS];
     private int[] starts;
     private long[] timeInUnit;
 
-    private KeyedRows(final List<Page> pages, final int[] keys, final int[] askedKeys) {
+    private KeyedRows(
+            final List<Page> pages,
+            final int[] keys,
+            final int[] keysWithoutNull,
+            final int[] askedKeys
+    ) {
         this.pages = pages;
         this.keys = keys;
+        this.keysWithoutNull = keysWithoutNull;
         this.askedKeys = askedKeys;
     }
 
     /**
      * The {@code rows} rows of {@code pages}, at most {@link #MAX_PAGES}, by their columns {@code keys}, none for one
      * key that all rows have; the other side's are its columns {@code askedKeys}. A row's time is its column
-     * {@code timestamp}. The caller counted {@link #ROW_BYTES} for each row. Null when they have more than
-     * {@link AggKeys#MAX_GROUPS} keys.
+     * {@code timestamp}. NULL is a key like the rest. The caller counted {@link #ROW_BYTES} for each row. Null when
+     * they have more than {@link AggKeys#MAX_GROUPS} keys.
      */
     static KeyedRows of(
             final List<Page> pages,
@@ -67,7 +77,20 @@ final class KeyedRows {
             final int timestamp,
             final QueryContext context
     ) {
-        final KeyedRows keyed = new KeyedRows(pages, keys, askedKeys);
+        return of(pages, rows, keys, new int[0], askedKeys, timestamp, context);
+    }
+
+    /** As {@link #of(List, int, int[], int[], int, QueryContext)}, NULL in {@code keysWithoutNull} matching nothing. */
+    static KeyedRows of(
+            final List<Page> pages,
+            final int rows,
+            final int[] keys,
+            final int[] keysWithoutNull,
+            final int[] askedKeys,
+            final int timestamp,
+            final QueryContext context
+    ) {
+        final KeyedRows keyed = new KeyedRows(pages, keys, keysWithoutNull, askedKeys);
         return keyed.fill(rows, timestamp, context) ? keyed : null;
     }
 
@@ -134,12 +157,18 @@ final class KeyedRows {
         }
         starts = new int[groups + 1];
         for (int g = 0; g < groups; g++) {
-            starts[g + 1] = starts[g] + counts[g];
+            starts[g + 1] = starts[g] + (matches(firstRows[g]) ? counts[g] : 0);
         }
         // from here on, where the next row of a key goes
-        System.arraycopy(starts, 0, counts, 0, groups);
-        rowOf = new int[starts[groups]];
-        timeInUnit = new long[starts[groups]];
+        int held = starts[groups];
+        for (int g = 0; g < groups; g++) {
+            final int count = counts[g];
+            final boolean empty = starts[g] == starts[g + 1];
+            counts[g] = empty ? held : starts[g];
+            held += empty ? count : 0;
+        }
+        rowOf = new int[held];
+        timeInUnit = new long[held];
         n = 0;
         for (int p = 0; p < pages.size(); p++) {
             context.check();
@@ -152,6 +181,16 @@ final class KeyedRows {
                     rowOf[at] = p << Rows.PAGE_SHIFT | r;
                     timeInUnit[at] = time.getLong(r);
                 }
+            }
+        }
+        return true;
+    }
+
+    // whether the key of row matches itself: asked once for each key, as a test of each row would cost every join
+    private boolean matches(final int row) {
+        for (final int key : keysWithoutNull) {
+            if (pageOf(row).columns[key].isNull(row & Rows.ROW_MASK)) {
+                return false;
             }
         }
         return true;

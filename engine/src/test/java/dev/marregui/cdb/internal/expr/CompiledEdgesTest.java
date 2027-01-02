@@ -60,6 +60,11 @@ class CompiledEdgesTest {
         assertThat(never("=", text, Exprs.nul(CdbType.SYMBOL))).isTrue();
         assertThat(never("=", time, text)).isFalse();
         assertThat(never("=", number)).isFalse();
+        assertThat(never("distinct_from", number, Exprs.lit(1.5))).isTrue();
+        assertThat(never("not_distinct_from", text, Exprs.nul(CdbType.SYMBOL))).isTrue();
+        assertThat(never("not_distinct_from", time, text)).isFalse();
+        assertThat(never("between_symmetric", number, number, Exprs.lit(1.5))).isTrue();
+        assertThat(never("between_symmetric", number, number, text)).isFalse();
         assertThat(never("between", number, number, Exprs.lit(1.5))).isTrue();
         assertThat(never("between", number, number, text)).isFalse();
         assertThat(never("between", number, number)).isFalse();

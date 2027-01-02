@@ -91,6 +91,9 @@ class ScanFilterTest {
             "s LIKE '%9' AND sym IN ('s1', 's2')",
             "s = 'v9' OR n = 7",
             "s IS NULL AND n < 50 AND sym != 's1'",
+            // a product out of range for most rows, of which the term before it leaves none
+            "s = 'none' AND n * 1000000000000000000 > 0",
+            "sym = 'none' AND length(sym) * n * 1000000000000000000 > 0",
             // all rows, and none
             "sym IS NULL OR sym IS NOT NULL",
             "n IS NULL OR n > -1",
@@ -122,6 +125,8 @@ class ScanFilterTest {
             "sym LIKE 's%' AND n + 1 = 5 AND flag | ALL",
             "s LIKE '%9' AND sym IN ('s1', 's2') | PART",
             "s LIKE '%9' | NONE",
+            "s LIKE '%9' AND n * 2 > 0 | NONE",
+            "n * 2 > 0 AND s LIKE '%9' | PART",
             "s = 'v9' OR n = 7 | NONE",
             "sym IN ('s1', 's2') AND ts < s | NONE"
     })

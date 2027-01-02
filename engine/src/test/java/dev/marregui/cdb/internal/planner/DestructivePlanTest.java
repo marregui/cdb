@@ -127,7 +127,8 @@ class DestructivePlanTest {
     }
 
     /// A WHERE on the designated timestamp is narrowed to one range: a bound, two ANDed, an interval, a BETWEEN, a
-    /// bound from `now()`, and a comparison written with the column on the right.
+    /// bound from `now()`, and a comparison written with the column on the right. A BETWEEN with reversed bounds holds
+    /// for no row, so it drops nothing.
     @Test
     void dropPartitionWhereRanges() {
         assertRange(plan("ALTER TABLE trades DROP PARTITION WHERE ts < '2026-11'"),
@@ -136,8 +137,9 @@ class DestructivePlanTest {
                 at("2026-10-01"), at("2026-11-01"));
         assertRange(plan("ALTER TABLE trades DROP PARTITION WHERE ts IN '2026-10'"),
                 at("2026-10"), at("2026-11"));
-        assertRange(plan("ALTER TABLE trades DROP PARTITION WHERE ts BETWEEN '2026-10-31' AND '2026-10-01'"),
+        assertRange(plan("ALTER TABLE trades DROP PARTITION WHERE ts BETWEEN '2026-10-01' AND '2026-10-31'"),
                 at("2026-10-01"), at("2026-10-31") + 1);
+        assertRange(plan("ALTER TABLE trades DROP PARTITION WHERE ts BETWEEN '2026-10-31' AND '2026-10-01'"), 0L, 0L);
         assertRange(plan("ALTER TABLE trades DROP PARTITION WHERE ts < dateadd('d', -7, now())"),
                 Long.MIN_VALUE, NOW - TimeUnit.DAYS.toMicros(7));
         assertRange(plan("ALTER TABLE trades DROP PARTITION WHERE '2026-11' > ts"),

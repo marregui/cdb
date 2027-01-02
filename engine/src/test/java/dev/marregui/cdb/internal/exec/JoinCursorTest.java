@@ -6,6 +6,8 @@ import java.util.Objects;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import dev.marregui.cdb.CdbCancel;
 import dev.marregui.cdb.CdbException;
@@ -27,7 +29,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /// [JoinCursor] joins the left's rows to the right's: by hash for one `=` between a column of each side, else by a
-/// nested loop over the condition; a left join pads NULLs, and NULL keys match as in QuestDB.
+/// nested loop over the condition; a left join pads NULLs, and a NULL key matches nothing under
+/// `=` and NULL under `not_distinct_from`.
 class JoinCursorTest {
 
     private static final List<Field> LEFT = List.of(field("k", CdbType.LONG), field("i", CdbType.LONG));
@@ -46,15 +49,20 @@ class JoinCursorTest {
         return RowsFakes.cursor(RIGHT, n, 900, r -> new Object[] {r % 13 == 0 ? null : (long) (r % 40), "r" + r});
     }
 
-    /// The join by definition: left order, then right order, NULL keys equal, a left join padding NULLs.
-    private static List<List<Object>> expected(final int n, final int m, final boolean leftJoin) {
+    /// The join by definition: left order, then right order, NULL keys equal or not, a left join padding NULLs.
+    private static List<List<Object>> expected(
+            final int n,
+            final int m,
+            final boolean leftJoin,
+            final boolean nullMatches
+    ) {
         final List<List<Object>> l = drain(left(n)).rows();
         final List<List<Object>> r = drain(right(m)).rows();
         final List<List<Object>> out = new ArrayList<>();
         for (final List<Object> a : l) {
             boolean matched = false;
             for (final List<Object> b : r) {
-                if (Objects.equals(a.get(0), b.get(0))) {
+                if (Objects.equals(a.get(0), b.get(0)) && (nullMatches || a.get(0) != null)) {
                     final List<Object> row = new ArrayList<>(a);
                     row.addAll(b);
                     out.add(row);
@@ -71,40 +79,80 @@ class JoinCursorTest {
         return out;
     }
 
-    /// `left.k = right.k` as a nested-loop condition, NULL equal to NULL, in one vector reused on every call.
-    private static VectorFn keysEqual() {
+    /// `left.k = right.k` as a nested-loop condition, NULL equal to NULL or not, in one vector reused on every call.
+    private static VectorFn keysEqual(final boolean nullMatches) {
         final Vector out = Vector.of(CdbType.BOOLEAN, Page.CAPACITY);
         return page -> {
             for (int i = 0; i < page.size; i++) {
-                out.setBoolean(i, page.columns[0].getLong(i) == page.columns[2].getLong(i));
+                out.setBoolean(i, page.columns[0].getLong(i) == page.columns[2].getLong(i)
+                        && (nullMatches || !page.columns[0].isNull(i)));
             }
             return out;
         };
     }
 
     private static Bound equal(final int a, final int b) {
-        return new Bound.Call("=", List.of(new Bound.Column(a, CdbType.LONG), new Bound.Column(b, CdbType.LONG)),
+        return keys("=", a, b);
+    }
+
+    private static Bound keys(final String function, final int a, final int b) {
+        return new Bound.Call(function, List.of(new Bound.Column(a, CdbType.LONG), new Bound.Column(b, CdbType.LONG)),
                 CdbType.BOOLEAN);
     }
 
     /// The hash join, either way round, and the nested loop give the join's definition, inner and left, at every
-    /// size of either side, in packed pages, both inputs closed.
-    @Test
-    void joinsByHashAndByLoopAtEverySize() {
+    /// size of either side, in packed pages, both inputs closed; NULL keys match only under `not_distinct_from`.
+    @ParameterizedTest
+    @ValueSource(strings = {"=", "not_distinct_from"})
+    void joinsByHashAndByLoopAtEverySize(final String function) {
+        final boolean nullMatches = "not_distinct_from".equals(function);
         for (final int n : SIZES) {
             for (final int m : new int[] {0, 1, 1025}) {
                 for (final String kind : List.of("inner", "left")) {
-                    final List<List<Object>> expected = expected(n, m, "left".equals(kind));
+                    final List<List<Object>> expected = expected(n, m, "left".equals(kind), nullMatches);
                     final String at = kind + " n=" + n + " m=" + m;
-                    check(JoinCursor.open(left(n), right(m), kind, equal(0, 2), 0, BOTH, NO_CANCEL), expected,
-                            at + " hash");
-                    check(JoinCursor.open(left(n), right(m), kind, equal(2, 0), 0, BOTH, NO_CANCEL), expected,
-                            at + " swapped");
-                    check(new JoinCursor(left(n), right(m), kind, keysEqual(), BOTH, NO_CANCEL), expected,
-                            at + " loop");
+                    check(JoinCursor.open(left(n), right(m), kind, keys(function, 0, 2), 0, BOTH, NO_CANCEL),
+                            expected, at + " hash");
+                    check(JoinCursor.open(left(n), right(m), kind, keys(function, 2, 0), 0, BOTH, NO_CANCEL),
+                            expected, at + " swapped");
+                    check(new JoinCursor(left(n), right(m), kind, keysEqual(nullMatches), BOTH, NO_CANCEL),
+                            expected, at + " loop");
                 }
             }
         }
+    }
+
+    /// A right with NULL keys only: under `=` no left row has a pair, one with a NULL key included, and a left join
+    /// gives each alone; under `not_distinct_from` the left's NULL key has every right row.
+    @Test
+    void aRightOfNullKeys() {
+        final Object[] one = {null, 0L, null, "r0"};
+        final Object[] two = {null, 0L, null, "r1"};
+        final Object[] alone = {1L, 1L, null, null};
+        assertThat(onNullKeys("=", "inner")).isEmpty();
+        assertThat(onNullKeys("=", "left")).isEqualTo(rows(new Object[] {null, 0L, null, null}, alone));
+        assertThat(onNullKeys("not_distinct_from", "inner")).isEqualTo(rows(one, two));
+        assertThat(onNullKeys("not_distinct_from", "left")).isEqualTo(rows(one, two, alone));
+    }
+
+    /// NULL keys before, between and after the rows of a key: under `=` the key has its rows, in order, and a left
+    /// row with a NULL key none, for keys enough that some share the chain of NULL.
+    @Test
+    void nullKeysAmongOthers() {
+        for (long k = 0; k < 200; k++) {
+            final Object[] keys = {null, k, null, k, null};
+            final Object[] leftKeys = {null, k, null};
+            assertThat(drain(JoinCursor.open(
+                    RowsFakes.cursor(LEFT, 3, 2, r -> new Object[] {leftKeys[r], (long) r}),
+                    RowsFakes.cursor(RIGHT, 5, 2, r -> new Object[] {keys[r], "r" + r}), "inner", equal(0, 2), 0, BOTH,
+                    NO_CANCEL)).rows()).as("k=%d", k)
+                    .isEqualTo(rows(new Object[] {k, 1L, k, "r1"}, new Object[] {k, 1L, k, "r3"}));
+        }
+    }
+
+    private static List<List<Object>> onNullKeys(final String function, final String kind) {
+        return drain(JoinCursor.open(left(2), RowsFakes.cursor(RIGHT, 2, 2, r -> new Object[] {null, "r" + r}), kind,
+                keys(function, 0, 2), 0, BOTH, NO_CANCEL)).rows();
     }
 
     private static void check(final JoinCursor cursor, final List<List<Object>> expected, final String at) {

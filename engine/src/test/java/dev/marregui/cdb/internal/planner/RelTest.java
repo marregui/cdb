@@ -25,7 +25,7 @@ class RelTest {
 
     /// A file `f` with the columns `a` and `b`, and `c` and `a` of a type cdb does not read under `g`.
     private static final Rel REL = new Rel(SOURCE, List.of(new Rel.Col("f", "a", CdbType.LONG),
-            new Rel.Col("f", "b", CdbType.BOOLEAN, true)), -1, List.of(),
+            new Rel.Col("f", "b", CdbType.BOOLEAN, true, false)), -1, List.of(),
             List.of(new Rel.Unreadable("g", "c", "INT96"), new Rel.Unreadable("g", "a", "INT96")));
 
     private static Bound coalesced(final Bound b) {
@@ -94,7 +94,7 @@ class RelTest {
         final Bound yes = new Bound.Constant(true, CdbType.BOOLEAN);
         final Bound any = new Bound.Agg("max", List.of(column), false, CdbType.BOOLEAN);
         final Bound lag = new Bound.WindowCall("lag", List.of(column), List.of(), List.of(), CdbType.BOOLEAN);
-        final Bound cast = call("cast", new Bound.Constant("x", CdbType.VARCHAR));
+        final Bound cast = call("truncating_cast", new Bound.Constant("x", CdbType.VARCHAR));
         for (final Bound b : List.of(call("case", column, yes), call("case", column, none, yes),
                 call("case", column, yes, none), call("coalesce", none, none), call("coalesce", cast), cast)) {
             assertThat(computed(b, true)).as("%s", b).isEqualTo(coalesced(b));

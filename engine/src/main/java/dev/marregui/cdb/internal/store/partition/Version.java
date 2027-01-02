@@ -1052,8 +1052,8 @@ public final class Version implements PartitionReader {
         final Mapped m = acquire(column, CdbType.SYMBOL, CdbType.VARCHAR);
         try {
             if (m == null) {
-                // a column added after this partition was written: every row NULL, kept only by !=
-                return op.holds(1) ? PartitionReader.keepAll(sel, n, count) : 0;
+                // a column added after this partition was written: every row NULL, which no comparison keeps
+                return 0;
             }
             final MemorySegment segment = m.data();
             final boolean keepEqual = op.holds(0);
@@ -1100,7 +1100,7 @@ public final class Version implements PartitionReader {
         }
     }
 
-    // refineText of every row of a SYMBOL chunk: a NULL row (key below 0) is never equal, a key of -1 equals no row
+    // refineText of every row of a SYMBOL chunk: a NULL row (key below 0) is never kept, a key of -1 equals no row
     private static int symbolChunk(
             final MemorySegment segment,
             final long from,
@@ -1136,7 +1136,7 @@ public final class Version implements PartitionReader {
         for (int i = first; i < n; i++, at += Integer.BYTES) {
             final int k = segment.get(INT_LE, at);
             sel[kept] = i;
-            kept += (k >= 0 && k == key ? keepEqual : keepOther) ? 1 : 0;
+            kept += k >= 0 && (k == key ? keepEqual : keepOther) ? 1 : 0;
         }
         return kept;
     }
@@ -1166,7 +1166,7 @@ public final class Version implements PartitionReader {
             final int offset = sel[i];
             final int k = segment.get(INT_LE, (from + offset) * Integer.BYTES);
             sel[kept] = offset;
-            kept += (k >= 0 && k == key ? keepEqual : keepOther) ? 1 : 0;
+            kept += k >= 0 && (k == key ? keepEqual : keepOther) ? 1 : 0;
         }
         return kept;
     }
@@ -1193,7 +1193,7 @@ public final class Version implements PartitionReader {
             final long end = checkedEnd(column, from + i, raw, start, segment, TEXT_UNIT);
             final boolean equal = end - start == length && equalBytes(segment, start, utf8, tail);
             sel[kept] = i;
-            kept += (raw >= 0L && equal ? keepEqual : keepOther) ? 1 : 0;
+            kept += raw >= 0L && (equal ? keepEqual : keepOther) ? 1 : 0;
             start = end;
         }
         return kept;
@@ -1221,7 +1221,7 @@ public final class Version implements PartitionReader {
             final long raw = ends.get(LONG_LE, row * Long.BYTES);
             final boolean equal = decodeEnd(raw) - start == length && equalBytes(segment, start, utf8, tail);
             sel[kept] = offset;
-            kept += (raw >= 0L && equal ? keepEqual : keepOther) ? 1 : 0;
+            kept += raw >= 0L && (equal ? keepEqual : keepOther) ? 1 : 0;
         }
         return kept;
     }

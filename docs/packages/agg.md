@@ -86,7 +86,7 @@ the later frame's.
 ### 2.4 Sums, averages and extremes
 
 - `sum` of LONGs adds in 128 bits, two `long`s a group, so neither the order of the rows nor the frames change the
-  answer. A total past the range of a LONG, or equal to its NULL, fails. `+` differs: it wraps.
+  answer. A total past the range of a LONG, or equal to its NULL, fails, as `+` does.
 - `sum` and `avg` of DOUBLEs take a run of 32 rows or more of one group through `Vector.sum`: eight sums side by side,
   every eighth value to each, added up at the end. A run whose sums are not all finite, as with a NULL in it, is added
   again row by row. Shorter runs and single rows are added in input order. How the rows fall into runs depends on the
@@ -153,8 +153,8 @@ all the same, so they are no cheaper than the exact ones.
 ### 2.7 Keys and kept values
 
 `Values` is a growable column: one array, indexed by group. `AggKeys` keeps the keys of the groups in it, and
-`FirstLastAccumulator` the value of each group. It decides when two keys are the same. As with `=`, NULL equals NULL, so
-all rows without a symbol make one group. It differs from `=` in two places:
+`FirstLastAccumulator` the value of each group. It decides when two keys are the same. NULL equals NULL here, so all
+rows without a symbol make one group. This is `IS NOT DISTINCT FROM`, not `=`. It differs from it in two places:
 
 - −0.0 and 0.0 are two keys, because `Values` compares the bits of a DOUBLE.
 - Arrays are refused as keys.

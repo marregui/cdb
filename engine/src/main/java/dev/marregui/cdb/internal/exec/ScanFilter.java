@@ -23,8 +23,10 @@ import dev.marregui.cdb.internal.vector.Vector;
  * bounds the bytes of such values a page takes.
  *
  * <p>The rows kept are the filter's, NULLs included, as the same compiled expressions decide. Only a filter no row can
- * fail is split ({@link Functions#neverFails}): one that can fail reads every row it read. One instance serves every
- * frame of a source, on any thread; each frame's cursor takes a {@link Selector} of its own.
+ * fail is split ({@link Functions#neverFails}): one that can fail reads every row it read. A term whose arithmetic can
+ * leave its range ({@link Functions#canLeaveRange}) is not computed before one written to its left, which may drop the
+ * row it would fail for. One instance serves every frame of a source, on any thread; each frame's cursor takes a
+ * {@link Selector} of its own.
  */
 final class ScanFilter {
 
@@ -73,9 +75,10 @@ final class ScanFilter {
             final boolean[] read = new boolean[scan.fields().size()];
             final int count = columns(term, read);
             final int only = count == 1 ? first(read) : -1;
-            if (only >= 0 && scan.fields().get(only).type() == CdbType.SYMBOL) {
+            final boolean guarded = Functions.canLeaveRange(term);
+            if (only >= 0 && !guarded && scan.fields().get(only).type() == CdbType.SYMBOL) {
                 symbols.add(new SymbolTerm(only, term, new ConcurrentHashMap<>()));
-            } else if (count > 0 && isNarrow(read, scan)) {
+            } else if (count > 0 && isNarrow(read, scan) && !(guarded && above != null)) {
                 row = and(row, term);
             } else {
                 above = and(above, term);

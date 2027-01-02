@@ -1,7 +1,6 @@
 package dev.marregui.cdb.internal.exec;
 
 import java.nio.file.Path;
-import java.util.List;
 
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -15,7 +14,7 @@ import dev.marregui.cdb.CdbResult;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /// Where cdb answers as QuestDB does and the reference of [SqlDifferentialTest] does not, in the smallest statement of
-/// each: `docs/cdb-sql.md` states the three, and the generator does not write them.
+/// each: `docs/cdb-sql.md` states both, and the generator does not write them.
 class SqlQuestDbRulesTest {
 
     // a commit is answered before its log is forced: the test data need not survive a power cut
@@ -48,23 +47,15 @@ class SqlQuestDbRulesTest {
         assertThat(cdb.run("SELECT count(DISTINCT d) FROM t").getLong(0, 0)).as("count(DISTINCT)").isEqualTo(2);
     }
 
-    /// An empty pattern matches no text, the empty one included.
+    /// Halfway between two numbers `round(x)` of a column goes to the even one and of a written number away from zero,
+    /// as `round(x, n)` does of either.
     @Test
-    void anEmptyPatternMatchesNothing() {
-        for (final String operator : List.of("LIKE", "ILIKE")) {
-            assertThat(cdb.run("SELECT l FROM t WHERE v " + operator + " ''").rowCount()).as(operator).isZero();
-            assertThat(cdb.run("SELECT l FROM t WHERE v NOT " + operator + " ''").rowCount()).as("NOT " + operator)
-                    .isEqualTo(2);
-        }
-    }
-
-    /// Halfway between two numbers `round(x)` goes up, `round(x, n)` away from zero.
-    @Test
-    void roundTakesATieUpAndRoundToDecimalsAwayFromZero() {
-        final CdbResult rounded = cdb.run("SELECT round(-2.5), round(-2.5, 0), round(2.5), round(2.5, 0)");
-        assertThat(rounded.getDouble(0, 0)).isEqualTo(-2.0);
-        assertThat(rounded.getDouble(0, 1)).isEqualTo(-3.0);
-        assertThat(rounded.getDouble(0, 2)).isEqualTo(3.0);
+    void roundTakesATieOfAColumnToTheEvenNumber() {
+        final CdbResult rounded = cdb.run("SELECT round(l + 1.5), round(l + 1.5, 0), round(-2.5), round(2.5)"
+                + " FROM t WHERE l = 1");
+        assertThat(rounded.getDouble(0, 0)).isEqualTo(2.0);
+        assertThat(rounded.getDouble(0, 1)).isEqualTo(3.0);
+        assertThat(rounded.getDouble(0, 2)).isEqualTo(-3.0);
         assertThat(rounded.getDouble(0, 3)).isEqualTo(3.0);
     }
 }

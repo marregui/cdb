@@ -118,6 +118,9 @@ final class AggBuckets {
     }
 
     private static CdbException overflow(final long count, final String unit, final ArithmeticException cause) {
-        return new CdbException("cannot calculate sample bucket [stride=" + count + unit + ']', cause);
+        final CdbException failure = CdbException.timeOutOfRange(
+                "cannot calculate sample bucket [stride=" + count + unit + ']', -1);
+        failure.initCause(cause);
+        return failure;
     }
 }

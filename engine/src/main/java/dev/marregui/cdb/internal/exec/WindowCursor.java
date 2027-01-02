@@ -381,9 +381,10 @@ final class WindowCursor implements Cursor {
 
     private static int compareKeys(final Vector[] columns, final List<Plan.SortKey> keys, final int a, final int b) {
         for (int k = 0; k < columns.length; k++) {
-            final int c = Rows.sortCompare(columns[k], a, columns[k], b);
+            final Plan.SortKey key = keys.get(k);
+            final int c = Rows.sortCompare(columns[k], a, columns[k], b, key.nullsLargest());
             if (c != 0) {
-                return keys.get(k).descending() ? -c : c;
+                return key.descending() ? -c : c;
             }
         }
         return 0;

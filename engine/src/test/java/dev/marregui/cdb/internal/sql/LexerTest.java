@@ -1,6 +1,8 @@
 package dev.marregui.cdb.internal.sql;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import dev.marregui.cdb.CdbException;
 
@@ -24,18 +26,35 @@ class LexerTest {
                 new Lexer.Token(Lexer.Kind.END, "", 16, 16));
     }
 
-    /// A number stops before a unit letter; an exponent needs a digit, else the `e` is a word of its own.
+    /// A number stops before a unit letter; an exponent's digits are part of it.
     @Test
     void numbers() {
-        assertThat(Lexer.tokenize("1h 2.5 3e-2 4e .5")).containsExactly(
+        assertThat(Lexer.tokenize("1h 2.5 3e-2 4E1 .5")).containsExactly(
                 new Lexer.Token(Lexer.Kind.NUMBER, "1", 0, 1),
                 new Lexer.Token(Lexer.Kind.WORD, "h", 1, 2),
                 new Lexer.Token(Lexer.Kind.NUMBER, "2.5", 3, 6),
                 new Lexer.Token(Lexer.Kind.NUMBER, "3e-2", 7, 11),
-                new Lexer.Token(Lexer.Kind.NUMBER, "4", 12, 13),
-                new Lexer.Token(Lexer.Kind.WORD, "e", 13, 14),
-                new Lexer.Token(Lexer.Kind.NUMBER, ".5", 15, 17),
-                new Lexer.Token(Lexer.Kind.END, "", 17, 17));
+                new Lexer.Token(Lexer.Kind.NUMBER, "4E1", 12, 15),
+                new Lexer.Token(Lexer.Kind.NUMBER, ".5", 16, 18),
+                new Lexer.Token(Lexer.Kind.END, "", 18, 18));
+    }
+
+    /// `_` between two digits groups them in every part of a number, and the token's text leaves it out.
+    @Test
+    void groupedDigits() {
+        assertThat(Lexer.tokenize("1_000 1_0.2_5e1_0 1_0L")).containsExactly(
+                new Lexer.Token(Lexer.Kind.NUMBER, "1000", 0, 5),
+                new Lexer.Token(Lexer.Kind.NUMBER, "10.25e10", 6, 17),
+                new Lexer.Token(Lexer.Kind.NUMBER, "10", 18, 22),
+                new Lexer.Token(Lexer.Kind.END, "", 22, 22));
+    }
+
+    /// An exponent without a digit, and a `_` that is not between two digits, fail at the number's start.
+    @ParameterizedTest
+    @ValueSource(strings = {"1e", "1e+", "1E-", "1ex", "1.5e", "1_", "1__0", "1_x", "1._5", "1.5_", "1e_5", "1e5_"})
+    void invalidNumbers(final String number) {
+        assertThat(position("select " + number)).isEqualTo(7);
+        assertThat(position("select " + number + " from t")).isEqualTo(7);
     }
 
     /// Digits may end in QuestDB's LONG suffix, either case, which the token's text leaves out.

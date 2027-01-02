@@ -463,7 +463,8 @@ A session has two settings of its own:
 
 When a statement raises `CommitInDoubtException`, the wire sends an ERROR with SQLSTATE `40003`
 (`statement_completion_unknown`) and the exception's message. The change was written and its durability is
-unconfirmed. See [SQL writes](cdb-sql.md#12-change-rows-insert-update-delete).
+unconfirmed. See [SQL writes](cdb-sql.md#12-change-rows-insert-update-delete). A number past the range of its
+type has SQLSTATE `22003`, and a time `22008`, as in PostgreSQL.
 
 ### 3.4 `POST /query`: SQL in the body
 

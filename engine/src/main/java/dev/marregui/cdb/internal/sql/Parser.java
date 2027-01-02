@@ -28,7 +28,14 @@ import dev.marregui.cdb.internal.store.schema.PartitionAction;
  * with {@code IN}, {@code BETWEEN}, {@code LIKE}, {@code ILIKE} and {@code IS}, {@code ||}, {@code + -},
  * {@code * / %}, unary {@code -}, {@code ::}. The parser also applies these rules:
  * <ul>
- *   <li>An {@code ORDER BY} or {@code LIMIT} after the last operand of {@code UNION}, {@code EXCEPT} or
+ *   <li>{@code NULLS}, {@code OFFSET}, {@code SYMMETRIC} and {@code UNKNOWN} are keywords only where what follows or
+ *   precedes them makes them one, so a column, table or alias may have such a name: {@code NULLS} before
+ *   {@code FIRST} or {@code LAST}, {@code OFFSET} before the start of a constant, {@code SYMMETRIC} before the start
+ *   of an operand, {@code UNKNOWN} after {@code IS}.</li>
+ *   <li>{@code BETWEEN SYMMETRIC} is a call of {@code between_symmetric}, under a {@code not} when negated.</li>
+ *   <li>The right side of {@code IS DISTINCT FROM} takes a comparison, {@code IN}, {@code BETWEEN} or {@code LIKE}
+ *   after it, which bind tighter in PostgreSQL.</li>
+ *   <li>An {@code ORDER BY}, {@code LIMIT} or {@code OFFSET} after the last operand of {@code UNION}, {@code EXCEPT} or
  *   {@code INTERSECT} orders or limits the whole set operation; an operand that needs its own is parenthesised.
  *   {@code INTERSECT} binds tighter than {@code UNION} and {@code EXCEPT}.</li>
  *   <li>A statement or set operand that is a table name or a table function alone ({@code t LIMIT 5},
@@ -89,6 +96,8 @@ public final class Parser {
             Set.of("=", "===", "!=", "!==", "<>", "<", "<=", ">", ">=", "!", "&&", "||");
     private static final Set<String> JSON_TEST_WORDS =
             Set.of("and", "or", "not", "in", "like", "ilike", "json_any", "json_all");
+    // the operators the tree names by a word that no statement calls
+    private static final Set<String> UNNAMED = Set.of("distinct_from", "not_distinct_from", "between_symmetric");
     private static final Set<String> NEGATABLE = Set.of("in", "between", "like", "ilike");
     private static final Set<String> RESERVED = Set.of(
             "all", "and", "as", "between", "by", "case", "cross", "distinct", "else", "end", "except", "false",
@@ -242,12 +251,12 @@ public final class Parser {
         return new Ast.With(List.copyOf(ctes), ordered());
     }
 
-    /** A set expression and the {@code ORDER BY} and {@code LIMIT} after it, which apply to the whole of it. */
+    /** A set expression and the {@code ORDER BY}, {@code LIMIT} and {@code OFFSET} after it, which apply to it all. */
     private Ast.QueryBody ordered() {
         final int pos = peek().start();
         final Ast.QueryBody body = union();
         final List<Ast.OrderItem> orderBy = acceptPair("order", "by") ? orderItems() : List.of();
-        final Ast.Limit limit = acceptWord("limit") ? limit() : null;
+        final Ast.Limit limit = isWord("limit") || isWord("offset") ? limit() : null;
         if (orderBy.isEmpty() && limit == null) {
             return body;
         }
@@ -324,7 +333,7 @@ public final class Parser {
 
     private Ast.Select select() {
         final int pos = expectWord("select").start();
-        final boolean distinct = acceptWord("distinct");
+        final boolean distinct = !acceptWord("all") && acceptWord("distinct");
         final List<Ast.SelectItem> items = new ArrayList<>();
         do {
             final Ast.Expr expr = expression();
@@ -530,7 +539,23 @@ public final class Parser {
         if (acceptWord("as")) {
             return anyName();
         }
-        return isName() ? next().text() : null;
+        return isName() && !isOffset() ? next().text() : null;
+    }
+
+    /** True at an {@code OFFSET} that the start of a constant follows, where an alias may stand too. */
+    private boolean isOffset() {
+        if (!isWord("offset")) {
+            return false;
+        }
+        final Lexer.Token after = peekAt(1);
+        return switch (after.kind()) {
+            case NUMBER, STRING, PARAMETER -> true;
+            case SYMBOL -> after.text().equals("(") || after.text().equals("-");
+            // a call, but not the clause after a name or an alias, nor the designated timestamp of such a from item
+            case WORD -> isWordAt(1, "null")
+                    || isSymbolAt(2, "(") && !isReserved(after.text()) && !isWordAt(1, "timestamp");
+            case QUOTED, JSON_LITERAL, END -> false;
+        };
     }
 
     private Ast.LatestOn latestOn() {
@@ -603,15 +628,34 @@ public final class Parser {
             if (!descending) {
                 acceptWord("asc");
             }
-            items.add(new Ast.OrderItem(expr, descending));
+            boolean nullsFirst = descending;
+            if (isWord("nulls") && (isWordAt(1, "first") || isWordAt(1, "last"))) {
+                next();
+                nullsFirst = lower(next().text()).equals("first");
+            }
+            items.add(new Ast.OrderItem(expr, descending, nullsFirst));
         } while (acceptSymbol(","));
         return List.copyOf(items);
     }
 
+    /** {@code LIMIT} and {@code OFFSET}, either of them or both in either order. */
     private Ast.Limit limit() {
-        final Ast.Expr lo = expression();
-        final Ast.Expr hi = acceptSymbol(",") ? expression() : null;
-        return new Ast.Limit(lo, hi);
+        Ast.Expr offset = acceptWord("offset") ? expression() : null;
+        Ast.Expr lo = null;
+        Ast.Expr hi = null;
+        final int pos = peek().start();
+        if (acceptWord("limit") && !acceptWord("all")) {
+            lo = expression();
+            hi = acceptSymbol(",") ? expression() : null;
+        }
+        if (offset == null && acceptWord("offset")) {
+            offset = expression();
+        }
+        if (hi != null && offset != null) {
+            throw new CdbException("cannot use OFFSET with a LIMIT of two bounds, which skips rows itself [position="
+                    + pos + ']', pos);
+        }
+        return new Ast.Limit(lo, hi, offset);
     }
 
     private Ast.CreateTable createTable() {
@@ -1107,11 +1151,14 @@ public final class Parser {
             depth = outer;
             return negated;
         }
-        return predicate();
+        return predicate(true);
     }
 
-    /** Comparisons, {@code IS [NOT] NULL}, {@code [NOT] IN}, {@code [NOT] BETWEEN}, {@code [NOT] LIKE/ILIKE}. */
-    private Ast.Expr predicate() {
+    /**
+     * Comparisons, {@code [NOT] IN}, {@code [NOT] BETWEEN}, {@code [NOT] LIKE/ILIKE} and, with {@code is}, the tests
+     * of {@link #is}.
+     */
+    private Ast.Expr predicate(final boolean is) {
         final int outer = depth;
         Ast.Expr left = concat();
         while (true) {
@@ -1122,14 +1169,9 @@ public final class Parser {
                 next();
                 final String op = token.text().equals("<>") ? "!=" : token.text();
                 left = new Ast.Binary(op, left, concat(), pos);
-            } else if (acceptWord("is")) {
+            } else if (is && acceptWord("is")) {
                 deeper();
-                final boolean not = acceptWord("not");
-                if (!acceptDescribeParameter() && !acceptGroupedNull()) {
-                    expectWord("null");
-                }
-                omitNullType(left);
-                left = new Ast.IsNull(left, not, pos);
+                left = is(left, pos);
             } else {
                 final boolean not = isWord("not") && isNegatable(1);
                 if (!not && !isNegatable(0)) {
@@ -1145,6 +1187,29 @@ public final class Parser {
         }
     }
 
+    /** What follows {@code IS}: {@code [NOT]} and {@code NULL}, {@code TRUE}, {@code FALSE}, … or {@code DISTINCT}. */
+    private Ast.Expr is(final Ast.Expr left, final int pos) {
+        final boolean not = acceptWord("not");
+        if (acceptWord("distinct")) {
+            expectWord("from");
+            return new Ast.Binary(not ? "not_distinct_from" : "distinct_from", left, predicate(false), pos);
+        }
+        final int start = peek().start();
+        final Ast.Expr truth;
+        if (isWord("true") || isWord("false")) {
+            truth = new Ast.Literal(lower(next().text()).equals("true"), start);
+        } else if (acceptWord("unknown")) {
+            truth = new Ast.Cast(new Ast.Literal(null, start), "BOOLEAN", start);
+        } else {
+            if (!acceptDescribeParameter() && !acceptGroupedNull()) {
+                expectWord("null");
+            }
+            omitNullType(left);
+            return new Ast.IsNull(left, not, pos);
+        }
+        return new Ast.Binary(not ? "distinct_from" : "not_distinct_from", left, truth, pos);
+    }
+
     private boolean isNegatable(final int ahead) {
         final Lexer.Token token = peekAt(ahead);
         return token.kind() == Lexer.Kind.WORD && NEGATABLE.contains(lower(token.text()));
@@ -1156,11 +1221,23 @@ public final class Parser {
             return in(operand, not, pos);
         }
         if (word.equals("between")) {
+            final boolean symmetric = isSymmetric() && acceptWord("symmetric");
             final Ast.Expr low = concat();
             expectWord("and");
-            return new Ast.Between(operand, low, concat(), not, pos);
+            final Ast.Expr high = concat();
+            if (!symmetric) {
+                return new Ast.Between(operand, low, high, not, pos);
+            }
+            final Ast.Expr within = call("between_symmetric", List.of(operand, low, high), pos);
+            return not ? new Ast.Unary("not", within, pos) : within;
         }
         return new Ast.Like(operand, concat(), not, word.equals("ilike"), pos);
+    }
+
+    /** True unless {@code AND} or an operator follows the next word, which is then an operand of that name. */
+    private boolean isSymmetric() {
+        return !isWordAt(1, "and")
+                && (peekAt(1).kind() != Lexer.Kind.SYMBOL || isSymbolAt(1, "(") || isSymbolAt(1, "-"));
     }
 
     private Ast.In in(final Ast.Expr operand, final boolean not, final int pos) {
@@ -1349,6 +1426,10 @@ public final class Parser {
 
     private Ast.Call call() {
         final Lexer.Token name = next();
+        if (UNNAMED.contains(lower(name.text()))) {
+            throw new CdbException("cannot call unknown function [function=" + name.text() + ", position="
+                    + name.start() + ']', name.start());
+        }
         expectSymbol("(");
         final boolean star = acceptSymbol("*");
         final boolean distinct = !star && acceptWord("distinct");
@@ -1790,9 +1871,14 @@ public final class Parser {
     }
 
     private String typeName(final String expected) {
-        final String type = upper(expect(Lexer.Kind.WORD, expected).text());
+        final String word = upper(expect(Lexer.Kind.WORD, expected).text());
+        final String type = word.equals("CHARACTER") && acceptWord("varying") ? "VARCHAR" : word;
         if (type.equals("DOUBLE")) {
             acceptWord("precision");
+        } else if (type.equals("VARCHAR") && isSymbol("(")) {
+            final int pos = peek().start();
+            throw new CdbException("cannot limit the length of a VARCHAR; leave the length out [position=" + pos + ']',
+                    pos);
         } else if ((type.equals("TIMESTAMP") || type.equals("TIME"))
                 && (acceptWord("with") || acceptWord("without"))) {
             expectWord("time");
@@ -1813,7 +1899,11 @@ public final class Parser {
         try {
             return new Ast.Literal(Long.parseLong(text), pos);
         } catch (final NumberFormatException failure) {
-            throw new CdbException("number out of range [number=" + text + ", position=" + pos + "]", pos, failure);
+            // the lexer gives digits alone, so the number is too large
+            final CdbException refused = CdbException.numberOutOfRange(
+                    "number out of range [number=" + text + ", position=" + pos + "]", pos);
+            refused.initCause(failure);
+            throw refused;
         }
     }
 

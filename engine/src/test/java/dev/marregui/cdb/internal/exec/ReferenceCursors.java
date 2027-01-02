@@ -157,7 +157,7 @@ public final class ReferenceCursors {
         }
         child.close();
         final int n = buffer.rowCount();
-        final int[] sorted = AggSort.sorted(n, (x, y) -> compare(buffer, fields, keys, x, y));
+        final int[] sorted = AggSort.sorted(n, (x, y) -> compare(buffer, keys, x, y));
         final List<Page> out = new ArrayList<>();
         int emitted = 0;
         while (emitted < n) {
@@ -180,7 +180,6 @@ public final class ReferenceCursors {
 
     private static int compare(
             final RowsBuffer buffer,
-            final List<Field> fields,
             final List<Plan.SortKey> keys,
             final int x,
             final int y
@@ -193,10 +192,13 @@ public final class ReferenceCursors {
             final int c = key.column();
             final Vector vx = px.columns[c];
             final Vector vy = py.columns[c];
-            int r = Rows.compare(vx, rx, vy, ry);
-            if (r != 0 && fields.get(c).type() == CdbType.DOUBLE && (vx.isNull(rx) || vy.isNull(ry))) {
-                r = -r;
+            if (vx.isNull(rx) || vy.isNull(ry)) {
+                if (vx.isNull(rx) && vy.isNull(ry)) {
+                    continue;
+                }
+                return vx.isNull(rx) == key.nullsFirst() ? -1 : 1;
             }
+            final int r = Rows.sortCompare(vx, rx, vy, ry, true);
             if (r != 0) {
                 return key.descending() ? -r : r;
             }

@@ -15,7 +15,7 @@ each holds is in [cdb internals §2](modules/cdb.md#2-what-it-offers), and its r
 |---|---|
 | JDK | 25 (`release = 25`) |
 | Gradle | the wrapper, `./gradlew` |
-| Python | 3.13 or newer, for the client in `python/` and the tools in `tools/bench`, `tools/coverage`, `tools/docs` and `tools/mutate` |
+| Python | 3.13 or newer, for the client in `python/` and the tools in `tools/bench`, `tools/coverage`, `tools/docs`, `tools/mutate` and `tools/postgres` |
 | OS | macOS or Linux (CI runs both) |
 
 ## 2. Gradle tasks
@@ -43,7 +43,7 @@ local build uses `0.0.0-SNAPSHOT` unless you pass `-Pversion=<v>`. See the runna
 | `.github/workflows/ci.yml` | a push to `main`, a pull request | `./gradlew build` on Ubuntu and macOS, Temurin 25; on each in two jobs, `build -PtestPart=1` and `:engine:test -PtestPart=2`, which share the classes of `:engine:test` between them; job `coverage` joins what the two on Ubuntu ran, and fails when a package misses more than `config/coverage/packages.txt` says, or is in only one of the two; on Ubuntu, job `example` runs the [wind farm example](../examples/analytics/README.md) as written (`smoke.sh`, Docker Compose, Node 22, Grafana), whose first step builds the commit's image from the [Dockerfile](../Dockerfile); job `python` runs the tests of the [Python client](python.md) and the statements of the [skill](../skills/cdb/SKILL.md) on Python 3.13 against the commit's jar, exchanges Parquet files with pyarrow, DuckDB and Polars both ways, checks every local link, runs the README's quick start and the SQL tutorial as written, and runs the tests of the tools; job `rehearsal` runs `tools/release/rehearse.sh` on the commit's jar and image |
 | `.github/workflows/bench.yml` | by hand | the benchmark, `tools/bench/bench.sh`, on two Ubuntu machines, as GitHub's are not alike; it measures the released cdb, or with `build` the commit's own. The tables go to the run's summary, the raw measurements to its artifact |
 | `.github/workflows/formula.yml` | a change to `Formula/` | on Ubuntu and macOS, installs the [Homebrew formula](../Formula/cdb-server.rb), starts its server, writes a row and reads it back |
-| `.github/workflows/nightly.yml` | every night, or by hand | the full power-cut suite (`CDB_POWERCUT_FULL=true`), and 300 seconds of [the soak](soak.md) on the commit's jar, each on a new seed; the run's summary records the seed and the command that replays it |
+| `.github/workflows/nightly.yml` | every night, or by hand | the full power-cut suite (`CDB_POWERCUT_FULL=true`), 300 seconds of [the soak](soak.md) on the commit's jar, and cdb beside PostgreSQL 18.6: `tools/postgres/answers.py check` asks PostgreSQL again what `PostgresAnswersTest` compares cdb with, and 4,000 random statements are asked of both; each on a new seed; the run's summary records the seed and the command that replays it |
 | `.github/workflows/release.yml` | a tag `v<version>` | on an Intel and on an ARM machine, `./gradlew assemble -Pversion=<version>` and an image of the same commit, and `tools/release/rehearse.sh` on both; then the image `ghcr.io/marregui/cdb:<version>` for the two, also tagged `latest` when no release has a higher version and its own holds no hyphen, and a GitHub release with the runnable `cdb-<version>.jar`, its `SHA256SUMS`, the three modules' jars with theirs, `SHA256SUMS.modules`, and the text of `docs/releases/v<version>.md` |
 
 The Python client's tests start the newest runnable jar in `build/libs`, or the one `CDB_JAR` names:

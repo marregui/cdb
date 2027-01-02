@@ -47,6 +47,11 @@ public sealed class CdbException extends RuntimeException permits CommitInDoubtE
         return new CdbException(message, -1, Kind.NOT_YET_APPLIED);
     }
 
+    /** A statement with a number, asked for, that its type does not hold, at {@code position}, -1 for none. */
+    public static CdbException numberOutOfRange(final String message, final int position) {
+        return new CdbException(message, position, Kind.NUMBER_OUT_OF_RANGE);
+    }
+
     /** A statement that stopped at a cancellation check. */
     public static CdbException queryCancelled() {
         return new CdbException("query cancelled", -1, Kind.CANCELLED);
@@ -58,6 +63,11 @@ public sealed class CdbException extends RuntimeException permits CommitInDoubtE
      */
     public static CdbException overMemory(final String message, final boolean busy) {
         return new CdbException(message, -1, busy ? Kind.MEMORY_BUSY : Kind.OVER_MEMORY);
+    }
+
+    /** A statement with a time, asked for, that its type does not hold, at {@code position}, -1 for none. */
+    public static CdbException timeOutOfRange(final String message, final int position) {
+        return new CdbException(message, position, Kind.TIME_OUT_OF_RANGE);
     }
 
     /** Whether cancellation stopped the statement, independent of when its token was set. */
@@ -73,6 +83,16 @@ public sealed class CdbException extends RuntimeException permits CommitInDoubtE
     /** Whether the read gave up waiting for commits that are still being applied, so running it again may work. */
     public boolean isNotYetApplied() {
         return kind == Kind.NOT_YET_APPLIED;
+    }
+
+    /** Whether a number or a time the statement computed is one its type does not hold. */
+    public boolean isOutOfRange() {
+        return kind == Kind.NUMBER_OUT_OF_RANGE || kind == Kind.TIME_OUT_OF_RANGE;
+    }
+
+    /** Whether the value that {@link #isOutOfRange} is a time. */
+    public boolean isTimeOutOfRange() {
+        return kind == Kind.TIME_OUT_OF_RANGE;
     }
 
     /** Whether the query was refused because it needs more memory than all queries may use together. */
@@ -91,6 +111,8 @@ public sealed class CdbException extends RuntimeException permits CommitInDoubtE
         CANCELLED,
         MEMORY_BUSY,
         NOT_YET_APPLIED,
-        OVER_MEMORY
+        NUMBER_OUT_OF_RANGE,
+        OVER_MEMORY,
+        TIME_OUT_OF_RANGE
     }
 }

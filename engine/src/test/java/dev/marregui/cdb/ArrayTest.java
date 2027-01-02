@@ -129,6 +129,7 @@ class ArrayTest {
             SELECT count() FROM t GROUP BY l ~ cannot group by an array [type=LONG[]]
             SELECT DISTINCT d FROM t ~ cannot take distinct rows of an array [type=DOUBLE[]]
             SELECT a.n FROM t a JOIN t b ON a.d = b.d ~ cannot join on an array [type=DOUBLE[]]
+            SELECT a.n FROM t a JOIN t b ON a.d IS NOT DISTINCT FROM b.d ~ cannot join on an array [type=DOUBLE[]]
             SELECT a.n FROM t a LEFT JOIN t b ON a.n = b.n AND a.l = b.l ~ cannot join on an array [type=LONG[]]
             SELECT ts, l, count() FROM t SAMPLE BY 1h ~ cannot group by an array [type=LONG[]]
             CREATE TABLE x (ts TIMESTAMP, a LONG[]) TIMESTAMP(ts) PARTITION BY DAY DEDUP UPSERT KEYS(ts, a) \
@@ -218,7 +219,7 @@ class ArrayTest {
             coalesce(NULL::LONG[], d) ~ [1.5,2.5]
             CASE WHEN n = 1 THEN l ELSE d END ~ [1.0]
             CASE WHEN n = 1 THEN d ELSE l END[2] ~ 2.5
-            CAST(ARRAY[1.9, -1.9, 1e300, NULL] AS LONG[]) ~ [1,-1,null,null]
+            CAST(ARRAY[1.9, -1.9, 2.5, 1e300, NULL] AS LONG[]) ~ [2,-2,2,null,null]
             CAST('[1.0, 2, null]' AS DOUBLE[]) ~ [1.0,2.0,null]
             CAST(lower('[1.0, x]') AS DOUBLE[]) ~ NULL
             CAST(JSON: [1, 2.5, null] AS DOUBLE[]) ~ [1.0,2.5,null]

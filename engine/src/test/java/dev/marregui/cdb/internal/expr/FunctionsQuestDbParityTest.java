@@ -2,6 +2,7 @@ package dev.marregui.cdb.internal.expr;
 
 import java.util.List;
 
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -21,7 +22,9 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 /// Each expression evaluates to what QuestDB returned for it. The expected values were captured from the local
 /// QuestDB with read-only `GET /exec` queries; the comment above each group is the query that was run, and each row
 /// is named by its expression in that query. INT and CHAR results of QuestDB are LONG and VARCHAR here. QuestDB's
-/// BOOLEAN has no NULL and answers false where cdb answers NULL: such a row expects NULL.
+/// BOOLEAN has no NULL, and its NULLs compare equal, where cdb answers NULL as PostgreSQL does: such a row expects
+/// NULL. Where PostgreSQL answers otherwise, for a number rounded, a text read, `+5` among them, `||` of a NULL, the
+/// `length` of one and a BETWEEN with reversed bounds, the row expects its answer.
 class FunctionsQuestDbParityTest {
 
     private static final CdbType L = CdbType.LONG;
@@ -62,12 +65,10 @@ class FunctionsQuestDbParityTest {
                 // SELECT -CAST(NULL AS LONG), -CAST(NULL AS DOUBLE), 5 - CAST(NULL AS DOUBLE), 6 * 7, 6 * 7.0,
                 // 20 % 6, 2.5 * 4, -9223372036854775807 - 1 -> [null, null, null, 42, 42.0, 2, 10.0, null]
                 row("-CAST(NULL AS LONG)", call("neg", L, nul(L)), "null"),
-                row("-9223372036854775807 - 1", call("-", L, lit(-9223372036854775807L), lit(1)), "null"),
                 row("20 % 6", call("%", L, lit(20), lit(6)), "2"),
                 // SELECT 1 + 2.5, 10 - 0.5, 10 / 4.0, 10.0 % 3, 9223372036854775807 + 1, CAST(NULL AS LONG) / 2
                 // -> [3.5, 9.5, 2.5, 1.0, null, null]
                 row("10.0 % 3", call("%", D, lit(10.0), lit(3)), "1.0"),
-                row("9223372036854775807 + 1", call("+", L, lit(Long.MAX_VALUE), lit(1)), "null"),
                 // SELECT now() - now(), ts + 1, 1 + ts, ts - '2026-11-14T09:00:00.000000Z'::timestamp
                 // with ts = '2026-11-14T10:00:00.000000Z'::timestamp
                 // -> [0, "2026-11-14T10:00:00.000001Z", 1794650400000001, "1970-01-01T01:00:00.000000Z"]
@@ -79,51 +80,51 @@ class FunctionsQuestDbParityTest {
                 // CAST(NULL AS LONG) != 1, CAST(NULL AS DOUBLE) = CAST(NULL AS DOUBLE)
                 // -> [true, false, true, true, false, true, true]
                 row("1 < 2.5", call("<", B, lit(1), lit(2.5)), "true"),
-                row("NULL LONG = NULL LONG", call("=", B, nul(L), nul(L)), "true"),
-                row("NULL LONG < 1", call("<", B, nul(L), lit(1)), "false"),
-                row("NULL LONG != 1", call("!=", B, nul(L), lit(1)), "true"),
-                row("NULL DOUBLE = NULL DOUBLE", call("=", B, nul(D), nul(D)), "true"),
+                row("NULL LONG = NULL LONG", call("=", B, nul(L), nul(L)), "null"),
+                row("NULL LONG < 1", call("<", B, nul(L), lit(1)), "null"),
+                row("NULL LONG != 1", call("!=", B, nul(L), lit(1)), "null"),
+                row("NULL DOUBLE = NULL DOUBLE", call("=", B, nul(D), nul(D)), "null"),
                 // SELECT 1 < CAST(NULL AS DOUBLE), CAST(NULL AS DOUBLE) > 1, 1 <= CAST(NULL AS LONG),
                 // CAST(NULL AS LONG) >= CAST(NULL AS LONG), CAST(NULL AS LONG) <= CAST(NULL AS LONG),
                 // CAST(NULL AS VARCHAR) < 'a', CAST(NULL AS VARCHAR) != 'a', CAST(NULL AS VARCHAR) != CAST(NULL AS
                 // VARCHAR)
                 // -> [false, false, false, true, true, false, true, false]
-                row("1 <= NULL LONG", call("<=", B, lit(1), nul(L)), "false"),
-                row("NULL LONG >= NULL LONG", call(">=", B, nul(L), nul(L)), "true"),
-                row("NULL VARCHAR < 'a'", call("<", B, nul(V), lit("a")), "false"),
-                row("NULL VARCHAR != 'a'", call("!=", B, nul(V), lit("a")), "true"),
-                row("NULL VARCHAR != NULL VARCHAR", call("!=", B, nul(V), nul(V)), "false"),
+                row("1 <= NULL LONG", call("<=", B, lit(1), nul(L)), "null"),
+                row("NULL LONG >= NULL LONG", call(">=", B, nul(L), nul(L)), "null"),
+                row("NULL VARCHAR < 'a'", call("<", B, nul(V), lit("a")), "null"),
+                row("NULL VARCHAR != 'a'", call("!=", B, nul(V), lit("a")), "null"),
+                row("NULL VARCHAR != NULL VARCHAR", call("!=", B, nul(V), nul(V)), "null"),
                 // SELECT 1 = 1.0, 3 > 2.9, '2026-11-14T10:00:00.000000Z'::timestamp = 1794650400000000,
                 // CAST(NULL AS LONG) = CAST(NULL AS DOUBLE), 2 != 2.0 -> [true, true, true, true, false]
                 row("1 = 1.0", call("=", B, lit(1), lit(1.0)), "true"),
                 row("ts = 1794650400000000", call("=", B, ts(T10), lit(1794650400000000L)), "true"),
-                row("NULL LONG = NULL DOUBLE", call("=", B, nul(L), nul(D)), "true"),
+                row("NULL LONG = NULL DOUBLE", call("=", B, nul(L), nul(D)), "null"),
                 row("2 != 2.0", call("!=", B, lit(2), lit(2.0)), "false"),
                 // SELECT 'a' = 'a', 'a' < 'b', CAST(NULL AS VARCHAR) = CAST(NULL AS VARCHAR), CAST(NULL AS VARCHAR) =
                 // 'a', 'b' >= 'a' -> [true, true, true, false, true]
                 row("'a' < 'b'", call("<", B, lit("a"), lit("b")), "true"),
-                row("NULL VARCHAR = 'a'", call("=", B, nul(V), lit("a")), "false"),
+                row("NULL VARCHAR = 'a'", call("=", B, nul(V), lit("a")), "null"),
                 // SELECT CAST(NULL AS DOUBLE) >= CAST(NULL AS DOUBLE), CAST(NULL AS DOUBLE) <= 1.0 (of a longer query)
                 // -> [true, false]
-                row("NULL DOUBLE <= 1.0", call("<=", B, nul(D), lit(1.0)), "false"),
+                row("NULL DOUBLE <= 1.0", call("<=", B, nul(D), lit(1.0)), "null"),
                 // SELECT 3 IN (1, 2, 3), 4 IN (1, 2, 3), 'x' IN ('x', 'y'), 4 NOT IN (1, 2), CAST(NULL AS LONG) IN (1,
                 // 2), 2.0 IN (1, 2) -> [true, false, true, true, false, true]
                 row("3 IN (1, 2, 3)", call("in", B, lit(3), lit(1), lit(2), lit(3)), "true"),
                 row("4 IN (1, 2, 3)", call("in", B, lit(4), lit(1), lit(2), lit(3)), "false"),
-                row("NULL LONG IN (1, 2)", call("in", B, nul(L), lit(1), lit(2)), "false"),
+                row("NULL LONG IN (1, 2)", call("in", B, nul(L), lit(1), lit(2)), "null"),
                 row("2.0 IN (1, 2)", call("in", B, lit(2.0), lit(1), lit(2)), "true"),
                 // SELECT 'a' IN ('a', CAST(NULL AS VARCHAR)), CAST(NULL AS VARCHAR) IN ('a', CAST(NULL AS VARCHAR)),
                 // 1 IN (CAST(NULL AS LONG), 1), CAST(NULL AS LONG) NOT IN (1, 2), 'z' NOT IN ('a')
                 // -> [true, true, true, true, true]
-                row("NULL VARCHAR IN ('a', NULL)", call("in", B, nul(V), lit("a"), nul(V)), "true"),
-                row("NULL LONG NOT IN (1, 2)", call("not_in", B, nul(L), lit(1), lit(2)), "true"),
+                row("NULL VARCHAR IN ('a', NULL)", call("in", B, nul(V), lit("a"), nul(V)), "null"),
+                row("NULL LONG NOT IN (1, 2)", call("not_in", B, nul(L), lit(1), lit(2)), "null"),
                 row("'z' NOT IN ('a')", call("not_in", B, lit("z"), lit("a")), "true"),
                 // SELECT 5 BETWEEN 1 AND 10, 0 BETWEEN 1 AND 10, 10 BETWEEN 1 AND 10, 5 BETWEEN 10 AND 1,
                 // CAST(NULL AS LONG) BETWEEN 1 AND 10 -> [true, false, true, true, false]
                 row("0 BETWEEN 1 AND 10", call("between", B, lit(0), lit(1), lit(10)), "false"),
                 row("10 BETWEEN 1 AND 10", call("between", B, lit(10), lit(1), lit(10)), "true"),
-                row("5 BETWEEN 10 AND 1", call("between", B, lit(5), lit(10), lit(1)), "true"),
-                row("NULL LONG BETWEEN 1 AND 10", call("between", B, nul(L), lit(1), lit(10)), "false"),
+                row("5 BETWEEN 10 AND 1", call("between", B, lit(5), lit(10), lit(1)), "false"),
+                row("NULL LONG BETWEEN 1 AND 10", call("between", B, nul(L), lit(1), lit(10)), "null"),
                 // SELECT true AND false, true OR false, NOT true, NULL AND true, CAST(NULL AS BOOLEAN)
                 // -> [false, true, false, false, false]
                 row("true AND false", call("and", B, lit(true), lit(false)), "false"),
@@ -138,7 +139,7 @@ class FunctionsQuestDbParityTest {
                 row("'week 3' LIKE 'Week%'", call("like", B, lit("week 3"), lit("Week%")), "false"),
                 row("'week 3' ILIKE 'WEEK%'", call("ilike", B, lit("week 3"), lit("WEEK%")), "true"),
                 row("'a.b' LIKE 'a_b'", call("like", B, lit("a.b"), lit("a_b")), "true"),
-                row("NULL VARCHAR LIKE 'a%'", call("like", B, nul(V), lit("a%")), "false"),
+                row("NULL VARCHAR LIKE 'a%'", call("like", B, nul(V), lit("a%")), "null"),
                 row("'abc' NOT LIKE 'a%'", call("not", B, call("like", B, lit("abc"), lit("a%"))), "false"),
                 // SELECT 'Week 3' ILIKE 'week_3', 'abc' LIKE 'ABC', 'abc' LIKE '%', '' LIKE '%', 'a%b' LIKE 'a\%b',
                 // 'axb' LIKE 'a\%b', 'a.c' LIKE 'a.c', 'abc' LIKE 'a.c', 'a[b]c' LIKE 'a[b]c', 'abc' LIKE 'b'
@@ -174,8 +175,8 @@ class FunctionsQuestDbParityTest {
                         call("case", D, call(">", B, lit(2), lit(1)), lit(1), lit(2.5)), "1.0"),
                 // SELECT CAST(2.7 AS LONG), CAST(-2.7 AS LONG), CAST(3 AS DOUBLE), CAST(1 AS BOOLEAN), CAST(0 AS
                 // BOOLEAN), CAST('12' AS LONG), CAST('2.5' AS DOUBLE) -> [2, -2, 3.0, true, false, 12, 2.5]
-                row("CAST(2.7 AS LONG)", call("cast", L, lit(2.7)), "2"),
-                row("CAST(-2.7 AS LONG)", call("cast", L, lit(-2.7)), "-2"),
+                row("CAST(2.7 AS LONG)", call("cast", L, lit(2.7)), "3"),
+                row("CAST(-2.7 AS LONG)", call("cast", L, lit(-2.7)), "-3"),
                 row("CAST(3 AS DOUBLE)", call("cast", D, lit(3)), "3.0"),
                 row("CAST(0 AS BOOLEAN)", call("cast", B, lit(0)), "false"),
                 row("CAST('12' AS LONG)", call("cast", L, lit("12")), "12"),
@@ -186,14 +187,14 @@ class FunctionsQuestDbParityTest {
                 row("CAST('9223372036854775807' AS LONG)", call("cast", L, lit("9223372036854775807")),
                         "9223372036854775807"),
                 row("CAST('-5' AS LONG)", call("cast", L, lit("-5")), "-5"),
-                row("CAST('+5' AS LONG)", call("cast", L, lit("+5")), "null"),
+                row("CAST('+5' AS LONG)", call("cast", L, lit("+5")), "5"),
                 row("CAST('5.0' AS LONG)", call("cast", L, lit("5.0")), "null"),
                 // SELECT CAST(true AS LONG), CAST(false AS DOUBLE), CAST(2.5 AS BOOLEAN), CAST('true' AS BOOLEAN),
                 // CAST('yes' AS BOOLEAN), CAST('x' AS SYMBOL), CAST(CAST(NULL AS LONG) AS BOOLEAN)
                 // -> [1, 0.0, true, true, false, "x", false]
                 row("CAST(true AS LONG)", call("cast", L, lit(true)), "1"),
                 row("CAST(2.5 AS BOOLEAN)", call("cast", B, lit(2.5)), "true"),
-                row("CAST('yes' AS BOOLEAN)", call("cast", B, lit("yes")), "false"),
+                row("CAST('yes' AS BOOLEAN)", call("cast", B, lit("yes")), "true"),
                 row("CAST('x' AS SYMBOL)", call("cast", CdbType.SYMBOL, lit("x")), "x"),
                 row("CAST(NULL LONG AS BOOLEAN)", call("cast", B, nul(L)), "null"),
                 // SELECT CAST('TRUE' AS BOOLEAN), CAST('True' AS BOOLEAN), CAST(CAST(NULL AS DOUBLE) AS BOOLEAN), ...
@@ -206,10 +207,10 @@ class FunctionsQuestDbParityTest {
                 // SELECT CAST(2.5 AS TIMESTAMP), CAST(CAST(NULL AS LONG) AS TIMESTAMP), CAST(CAST(NULL AS VARCHAR) AS
                 // TIMESTAMP), CAST('1.5e3' AS DOUBLE), CAST(' 12' AS LONG)
                 // -> ["1970-01-01T00:00:00.000002Z", null, null, 1500.0, null]
-                row("CAST(2.5 AS TIMESTAMP)", call("cast", T, lit(2.5)), "1970-01-01T00:00:00.000002Z"),
+                row("CAST(2.5 AS TIMESTAMP)", call("cast", T, lit(2.5)), "1970-01-01T00:00:00.000003Z"),
                 row("CAST(NULL VARCHAR AS TIMESTAMP)", call("cast", T, nul(V)), "null"),
                 row("CAST('1.5e3' AS DOUBLE)", call("cast", D, lit("1.5e3")), "1500.0"),
-                row("CAST(' 12' AS LONG)", call("cast", L, lit(" 12")), "null"),
+                row("CAST(' 12' AS LONG)", call("cast", L, lit(" 12")), "12"),
                 // SELECT CAST(1.0 AS VARCHAR), CAST(2.5 AS VARCHAR), CAST(1e20 AS VARCHAR), CAST(0.1 AS VARCHAR),
                 // CAST(123456789.125 AS VARCHAR), CAST(1e-5 AS VARCHAR), CAST(true AS VARCHAR), CAST(42 AS VARCHAR)
                 // -> ["1.0", "2.5", "1.0E20", "0.1", "1.23456789125E8", "1.0E-5", "true", "42"]
@@ -305,10 +306,10 @@ class FunctionsQuestDbParityTest {
                 row("ts > '...10:30:00-0100'", call(">", B, ts(T10), lit("2026-11-14T10:30:00-0100")), "false"),
                 row("'...11:00:00+01' = ts", call("=", B, lit("2026-11-14T11:00:00+01"), ts(T10)), "true"),
                 row("ts != '...11:00:00+01:00'", call("!=", B, ts(T10), lit("2026-11-14T11:00:00+01:00")), "false"),
-                row("ts = NULL VARCHAR", call("=", B, ts(T10), nul(V)), "false"),
+                row("ts = NULL VARCHAR", call("=", B, ts(T10), nul(V)), "null"),
                 // SELECT 'a' || 'b', 'a' || CAST(NULL AS VARCHAR), concat('a', ' ', 'b'), concat('a', CAST(NULL AS
                 // VARCHAR), 'b'), 'n' || 5, concat('x', 1.5) -> ["ab", "a", "a b", "ab", "n5", "x1.5"]
-                row("'a' || NULL VARCHAR", call("||", V, lit("a"), nul(V)), "a"),
+                row("'a' || NULL VARCHAR", call("||", V, lit("a"), nul(V)), "null"),
                 row("concat('a', NULL VARCHAR, 'b')", call("concat", V, lit("a"), nul(V), lit("b")), "ab"),
                 row("'n' || 5", call("||", V, lit("n"), lit(5)), "n5"),
                 row("concat('x', 1.5)", call("concat", V, lit("x"), lit(1.5)), "x1.5"),
@@ -449,7 +450,7 @@ class FunctionsQuestDbParityTest {
                 // round(1234.5678, -2), round(CAST(NULL AS DOUBLE), 2), round(7, 1)
                 // -> [2.35, 3.0, -2.0, 2.0, 1.01, -1.56, 1200.0, null, 7.0]
                 row("round(2.345, 2)", call("round", D, lit(2.345), lit(2)), "2.35"),
-                row("round(-2.5)", call("round", D, lit(-2.5)), "-2.0"),
+                row("round(-2.5)", call("round", D, lit(-2.5)), "-3.0"),
                 row("round(1.005, 2)", call("round", D, lit(1.005), lit(2)), "1.01"),
                 row("round(-1.555, 2)", call("round", D, lit(-1.555), lit(2)), "-1.56"),
                 row("round(1234.5678, -2)", call("round", D, lit(1234.5678), lit(-2)), "1200.0"),
@@ -460,7 +461,7 @@ class FunctionsQuestDbParityTest {
                 // -> [3.0, 0.13, 0.0, null, 9.223372036854776e+16, null, 5.0, -1.0, 2.0]
                 row("round(2.5, 0)", call("round", D, lit(2.5), lit(0)), "3.0"),
                 row("round(0.125, 2)", call("round", D, lit(0.125), lit(2)), "0.13"),
-                row("round(-0.5)", call("round", D, lit(-0.5)), "0.0"),
+                row("round(-0.5)", call("round", D, lit(-0.5)), "-1.0"),
                 // round(1e300, 2) is left out: QuestDB's answer is a saturated cast, cdb's is 1e300
                 // (OutOfRangeNumbersTest)
                 row("round(123.456, 20)", call("round", D, lit(123.456), lit(20)), "null"),
@@ -522,7 +523,7 @@ class FunctionsQuestDbParityTest {
                 // SELECT length('hello'), length(''), length(CAST(NULL AS VARCHAR)), lower('HeLLo'), upper('HeLLo'),
                 // lower(CAST(NULL AS VARCHAR)) -> [5, 0, -1, "hello", "HELLO", null]
                 row("length('')", call("length", L, lit("")), "0"),
-                row("length(NULL)", call("length", L, nul(V)), "-1"),
+                row("length(NULL)", call("length", L, nul(V)), "null"),
                 row("lower('HeLLo')", call("lower", V, lit("HeLLo")), "hello"),
                 row("upper('HeLLo')", call("upper", V, lit("HeLLo")), "HELLO"),
                 row("lower(NULL)", call("lower", V, nul(V)), "null"),
@@ -541,6 +542,16 @@ class FunctionsQuestDbParityTest {
     @MethodSource("cases")
     void matchesQuestDb(final Case c) {
         assertThat(eval(c.expr())).as(c.sql()).isEqualTo(c.expected());
+    }
+
+    /// A LONG out of its range fails, as in PostgreSQL, where QuestDB wraps, and so does the one value that is NULL.
+    @Test
+    void longOutOfRangeFails() {
+        for (final Bound expr : List.of(call("-", L, lit(-9223372036854775807L), lit(1)),
+                call("+", L, lit(Long.MAX_VALUE), lit(1)))) {
+            assertThatThrownBy(() -> eval(expr)).as(expr.toString()).isInstanceOf(CdbException.class)
+                    .hasMessageStartingWith("value out of range for LONG");
+        }
     }
 
     /// A text that is no timestamp fails when it meets a TIMESTAMP in a comparison, as QuestDB's

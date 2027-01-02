@@ -8,7 +8,7 @@ import dev.marregui.cdb.UuidSamples;
 
 /// Test helper: every SQL form the generated statements use, written for cdb and for the reference engine. Where
 /// the two differ by design, the one method here that writes the form quotes the sentence of `docs/cdb-sql.md` that
-/// states cdb's rule and translates it. Every test it answers is true or false on the reference too, never NULL.
+/// states cdb's rule and translates it.
 final class SqlDialects {
 
     /// cdb writes the shorter unit names, the reference the whole ones.
@@ -90,13 +90,13 @@ final class SqlDialects {
                 x.bound(), x.bits());
     }
 
-    /// A LONG[] as a DOUBLE[], or a DOUBLE[] as a LONG[]: "the fraction is cut, not rounded".
+    /// A LONG[] as a DOUBLE[], or a DOUBLE[] as a LONG[], a tie to the even number.
     static SqlExpr arrayCast(final SqlExpr x) {
         return x.type() == CdbType.LONG_ARRAY
                 ? SqlExpr.number(CdbType.DOUBLE_ARRAY, x.cdb() + "::DOUBLE[]", '(' + x.ref() + "::DOUBLE[])",
                         x.bound(), 0)
                 : SqlExpr.number(CdbType.LONG_ARRAY, x.cdb() + "::LONG[]",
-                        "list_transform(" + x.ref() + ", lambda e: trunc(e)::BIGINT)", x.bound(), 0);
+                        "list_transform(" + x.ref() + ", lambda e: round_even(e, 0)::BIGINT)", x.bound() + 1, 0);
     }
 
     /// `array_count`, the elements that are not NULL, or `dim_length`, all of them.
@@ -117,13 +117,13 @@ final class SqlDialects {
                 + "list_transform(" + x.ref() + ", lambda e: coalesce(e::VARCHAR, 'null')), ',') || ']' END)");
     }
 
-    /// "`BETWEEN` accepts its bounds in either order".
-    static SqlExpr between(final SqlExpr x, final SqlExpr a, final SqlExpr b, final boolean negated) {
-        final String range = "coalesce(" + x.ref() + " BETWEEN least(" + a.ref() + ", " + b.ref() + ") AND greatest("
-                + a.ref() + ", " + b.ref() + ") AND " + a.ref() + " IS NOT NULL AND " + b.ref()
-                + " IS NOT NULL, false)";
-        return negatable('(' + x.cdb() + (negated ? " NOT BETWEEN " : " BETWEEN ") + a.cdb() + " AND " + b.cdb() + ')',
-                range, negated);
+    /// `BETWEEN`, or `BETWEEN SYMMETRIC`, which takes its bounds in either order and which the reference has not.
+    static SqlExpr between(
+            final SqlExpr x, final SqlExpr a, final SqlExpr b, final boolean symmetric, final boolean negated) {
+        final String range = '(' + x.ref() + " BETWEEN " + a.ref() + " AND " + b.ref() + ')';
+        final String turned = '(' + x.ref() + " BETWEEN " + b.ref() + " AND " + a.ref() + ')';
+        return negatable('(' + x.cdb() + (negated ? " NOT BETWEEN " : " BETWEEN ") + (symmetric ? "SYMMETRIC " : "")
+                + a.cdb() + " AND " + b.cdb() + ')', symmetric ? '(' + range + " OR " + turned + ')' : range, negated);
     }
 
     /// The time `x` moved by `minutes`, which are whole microseconds on the reference.
@@ -159,23 +159,15 @@ final class SqlDialects {
         return unify(a, b, "coalesce(" + a.cdb() + ", " + b.cdb() + ')', "coalesce(" + a.ref() + ", " + b.ref() + ')');
     }
 
-    /// "A test is always true or false, never `NULL`", "So the opposite test is true there" and "`NULL` equals `NULL`":
-    /// `=` and `!=` are the reference's `IS [NOT] DISTINCT FROM`, and an ordering test of a NULL is false, or true for
-    /// `<=` and `>=` of two of them.
     static SqlExpr compare(final String operator, final SqlExpr a, final SqlExpr b) {
-        final String ref = switch (operator) {
-            case "=" -> a.ref() + " IS NOT DISTINCT FROM " + b.ref();
-            case "!=", "<>" -> a.ref() + " IS DISTINCT FROM " + b.ref();
-            case "<", ">" -> "coalesce(" + a.ref() + ' ' + operator + ' ' + b.ref() + ", false)";
-            default -> "coalesce(" + a.ref() + ' ' + operator + ' ' + b.ref() + ", " + a.ref() + " IS NULL AND "
-                    + b.ref() + " IS NULL)";
-        };
-        return bool('(' + a.cdb() + ' ' + operator + ' ' + b.cdb() + ')', '(' + ref + ')');
+        return bool('(' + a.cdb() + ' ' + operator + ' ' + b.cdb() + ')',
+                '(' + a.ref() + ' ' + operator + ' ' + b.ref() + ')');
     }
 
-    /// "`||` reads `NULL` as an empty text", as the reference's `concat` does.
-    static SqlExpr concat(final SqlExpr a, final SqlExpr b) {
-        return text('(' + a.cdb() + " || " + b.cdb() + ')', "concat(" + a.ref() + ", " + b.ref() + ')');
+    /// `||`, NULL beside a NULL, or `concat`, which skips it.
+    static SqlExpr concat(final SqlExpr a, final SqlExpr b, final boolean skipsNull) {
+        return skipsNull ? text("concat(" + a.cdb() + ", " + b.cdb() + ')', "concat(" + a.ref() + ", " + b.ref() + ')')
+                : text('(' + a.cdb() + " || " + b.cdb() + ')', '(' + a.ref() + " || " + b.ref() + ')');
     }
 
     /// `dateadd`: "a month added never spills over" on either engine.
@@ -226,23 +218,19 @@ final class SqlDialects {
     /// "`ts IN '<a date or part of one>'` means the whole interval".
     static SqlExpr inInterval(final SqlExpr ts, final String part, final long fromMicros, final long toMicros) {
         return bool('(' + ts.cdb() + " IN '" + part + "')",
-                "coalesce(" + ts.ref() + " >= " + fromMicros + " AND " + ts.ref() + " < " + toMicros + ", false)");
+                '(' + ts.ref() + " >= " + fromMicros + " AND " + ts.ref() + " < " + toMicros + ')');
     }
 
-    /// `x IN (a, b, …)`, a NULL in the list equal to a NULL `x`: "`NULL` equals `NULL`".
     static SqlExpr inList(final SqlExpr x, final List<SqlExpr> list, final boolean negated) {
         return negatable('(' + x.cdb() + (negated ? " NOT IN (" : " IN (")
                         + list.stream().map(SqlExpr::cdb).collect(Collectors.joining(", ")) + "))",
-                '(' + list.stream().map(item -> x.ref() + " IS NOT DISTINCT FROM " + item.ref())
-                        .collect(Collectors.joining(" OR ")) + ')', negated);
+                '(' + x.ref() + " IN (" + list.stream().map(SqlExpr::ref).collect(Collectors.joining(", ")) + "))",
+                negated);
     }
 
-    /// `x IN (SELECT …)`, a NULL the subquery answers equal to a NULL `x`: "`NULL` equals `NULL`".
     static SqlExpr inQuery(final SqlExpr x, final String cdbQuery, final String refQuery, final boolean negated) {
         return negatable('(' + x.cdb() + (negated ? " NOT IN (" : " IN (") + cdbQuery + "))",
-                "(coalesce(" + x.ref() + " IN (" + refQuery + "), false) OR (" + x.ref()
-                        + " IS NULL AND EXISTS (SELECT 1 FROM (" + refQuery + ") AS z(k) WHERE z.k IS NULL)))",
-                negated);
+                '(' + x.ref() + " IN (" + refQuery + "))", negated);
     }
 
     /// `IS NULL`, or `IS NOT NULL`: true or false for any type.
@@ -290,16 +278,15 @@ final class SqlDialects {
                         "json_extract(" + x.ref() + ", '$" + path + "')");
     }
 
-    /// "the number of characters; `-1` for `NULL`"
     static SqlExpr length(final SqlExpr x) {
-        return whole("length(" + x.cdb() + ')', "coalesce(length(" + x.ref() + ")::BIGINT, -1)", 1_000);
+        return whole("length(" + x.cdb() + ')', "length(" + x.ref() + ")::BIGINT", 1_000);
     }
 
-    /// `ILIKE` and `LIKE`, false on a NULL as every test.
+    /// `ILIKE` and `LIKE`.
     static SqlExpr like(final SqlExpr x, final String pattern, final boolean ignoreCase, final boolean negated) {
         final String word = ignoreCase ? " ILIKE " : " LIKE ";
         return negatable('(' + x.cdb() + (negated ? " NOT" : "") + word + SqlTables.quoted(pattern) + ')',
-                "coalesce(" + x.ref() + word + SqlTables.quoted(pattern) + ", false)", negated);
+                '(' + x.ref() + word + SqlTables.quoted(pattern) + ')', negated);
     }
 
     static SqlExpr minus(final SqlExpr x) {
@@ -328,11 +315,9 @@ final class SqlDialects {
                 : SqlExpr.number(x.type(), '(' + x.cdb() + " + 0.0)", '(' + x.ref() + " + 0.0)", x.bound(), x.bits());
     }
 
-    /// One `ORDER BY` key. "A `NULL` in a `DOUBLE` column sorts last ascending and first descending"; every other type
-    /// sorts it first ascending and last descending, as the reference is told.
-    static String orderKey(final String ref, final CdbType type, final boolean descending) {
-        final boolean nullsLast = type == CdbType.DOUBLE != descending;
-        return ref + (descending ? " DESC" : " ASC") + (nullsLast ? " NULLS LAST" : " NULLS FIRST");
+    /// One `ORDER BY` key of the reference, which is told where its NULLs go: it has them last in either direction.
+    static String orderKey(final String ref, final boolean descending, final boolean nullsFirst) {
+        return ref + (descending ? " DESC" : " ASC") + (nullsFirst ? " NULLS FIRST" : " NULLS LAST");
     }
 
     /// `text::LONG` or `text::DOUBLE`: "`NULL`: a text that is no number".
@@ -356,9 +341,9 @@ final class SqlDialects {
         return text("replace(" + x.cdb() + tail, "replace(" + x.ref() + tail);
     }
 
-    /// `round(x)` takes a tie up, as `Math.round`, and answers a DOUBLE; the reference would take a tie away from zero.
+    /// `round(x)` takes a tie to the even number and answers a DOUBLE; the reference's takes a tie away from zero.
     static SqlExpr round(final SqlExpr x) {
-        return SqlExpr.number(CdbType.DOUBLE, "round(" + x.cdb() + ')', "(floor(" + x.ref() + "::DOUBLE + 0.5) + 0.0)",
+        return SqlExpr.number(CdbType.DOUBLE, "round(" + x.cdb() + ')', "round_even(" + x.ref() + "::DOUBLE, 0)",
                 x.bound() + 1, 0);
     }
 
@@ -424,9 +409,9 @@ final class SqlDialects {
         return SqlExpr.number(CdbType.DOUBLE, x.cdb() + "::DOUBLE", x.ref() + "::DOUBLE", x.bound(), 0);
     }
 
-    /// `x::LONG` of a DOUBLE: "the fraction is cut, not rounded".
+    /// `x::LONG` of a DOUBLE, a tie to the even number.
     static SqlExpr toLong(final SqlExpr x) {
-        return whole(x.cdb() + "::LONG", "trunc(" + x.ref() + ")::BIGINT", x.bound());
+        return whole(x.cdb() + "::LONG", "round_even(" + x.ref() + ", 0)::BIGINT", x.bound() + 1);
     }
 
     /// `to_str` by a minute pattern.

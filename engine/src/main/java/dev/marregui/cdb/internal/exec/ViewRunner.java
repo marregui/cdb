@@ -31,6 +31,7 @@ import dev.marregui.cdb.internal.store.PartitionInfo;
 import dev.marregui.cdb.internal.store.Store;
 import dev.marregui.cdb.internal.store.TableWriter;
 import dev.marregui.cdb.internal.store.Views;
+import dev.marregui.cdb.internal.store.files.StoreDiagnostics;
 import dev.marregui.cdb.internal.store.partition.Retention;
 import dev.marregui.cdb.internal.store.schema.PartitionAction;
 import dev.marregui.cdb.internal.store.schema.PartitionBy;
@@ -86,6 +87,7 @@ final class ViewRunner {
     /** Run by a refresh before it first waits for the writer of the view's table. Unbound outside tests. */
     static final ScopedValue<Runnable> BEFORE_WRITER = ScopedValue.newInstance();
 
+    private static final System.Logger LOG = System.getLogger(ViewRunner.class.getName());
     // the most ranges one commit replaces, the nearest joined past it: the query runs once for each. Not measured;
     // joined ranges only compute clean time again
     private static final int MAX_RANGES = 64;
@@ -324,15 +326,34 @@ final class ViewRunner {
                 s.views().markOwn(view, TimeSpans.ALL);
             } else {
                 s.views().invalid(view, Views.Invalidity.NOT_PLANNED, failureOrNull);
+                logNotPlanned(view, failureOrNull);
             }
             // again: another thread can have changed the columns since this plan, and set the state before this did.
             // Once they stay, the next plan agrees with the state and ends it
         }
     }
 
-    /** Plans every view of the store again, as {@link #changeColumns} does those of one table. */
+    /**
+     * Plans every view of the store again, as {@link #changeColumns} does those of one table, when a server starts: one
+     * that is still not planned, for the reason stored, is named in the log of this process too.
+     */
     static void revalidateAll(final Store s) {
-        s.views().statuses().forEach(status -> revalidate(status.def().name(), s));
+        for (final Views.Status before : s.views().statuses()) {
+            final String view = before.def().name();
+            revalidate(view, s);
+            final Views.Status after = before.invalidityOrNull() == Views.Invalidity.NOT_PLANNED ? status(view, s)
+                    : null;
+            if (after != null && after.invalidityOrNull() == Views.Invalidity.NOT_PLANNED
+                    && after.reason().equals(before.reason())) {
+                logNotPlanned(view, after.reason());
+            }
+        }
+    }
+
+    private static void logNotPlanned(final String view, final String reason) {
+        StoreDiagnostics.log(LOG, System.Logger.Level.WARNING, "cannot plan the query of a materialized view, it "
+                + "answers what it has stored [view=" + StoreDiagnostics.printable(view) + ", reason="
+                + StoreDiagnostics.printable(reason) + ']');
     }
 
     /** Sets when the view is refreshed; returns 0. */

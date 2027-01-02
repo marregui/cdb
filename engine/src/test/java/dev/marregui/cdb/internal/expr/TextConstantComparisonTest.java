@@ -25,11 +25,12 @@ class TextConstantComparisonTest {
     private static final String PRIVATE_USE = String.valueOf((char) 0xE000);
     private static final String SUPPLEMENTARY = Character.toString(0x1F600);
     private static final String[] VALUES = {"apple", "banana", null, "", "apples", PRIVATE_USE, SUPPLEMENTARY, "b"};
-    private static final String[] OPERATORS = {"=", "!=", "<", "<=", ">", ">="};
+    private static final String[] OPERATORS = {"=", "!=", "<", "<=", ">", ">=", "distinct_from",
+            "not_distinct_from"};
     private static final Bound TEXT = col(0, CdbType.VARCHAR);
     private static final Bound COPY = col(1, CdbType.VARCHAR);
 
-    /// For every operator and every constant, `x op 'k'` and `'k' op x` give the booleans that comparing the column
+    /// For every operator and every constant, `x op 'k'` and `'k' op x` give the answers that comparing the column
     /// with a second column holding `k` on every row gives.
     @Test
     void constantOnEitherSideMatchesTheColumnPath() {
@@ -50,29 +51,29 @@ class TextConstantComparisonTest {
     }
 
     /// `<` against a constant follows `String.compareTo`: the private-use character sorts after the supplementary
-    /// one in UTF-16, though its UTF-8 bytes sort first; a NULL row is false.
+    /// one in UTF-16, though its UTF-8 bytes sort first; a NULL row is NULL.
     @Test
     void orderIsStringOrder() {
         final Page page = page(PRIVATE_USE);
         final List<Boolean> expected = new ArrayList<>();
         for (final String value : VALUES) {
-            expected.add(value != null && value.compareTo(PRIVATE_USE) < 0);
+            expected.add(value == null ? null : value.compareTo(PRIVATE_USE) < 0);
         }
         assertThat(rows(call("<", CdbType.BOOLEAN, TEXT, lit(PRIVATE_USE)), page)).containsExactlyElementsOf(expected);
         assertThat(rows(call("<", CdbType.BOOLEAN, TEXT, lit(PRIVATE_USE)), page).get(6)).isTrue();
     }
 
-    /// `in` and `not_in` over text constants, with a column among the values: a NULL row is in no list of non-NULL
-    /// values, and a NULL constant matches a NULL row, as two NULLs compare equal.
+    /// `in` and `not_in` over text constants, with a column among the values: NULL for a NULL row, and, where
+    /// the list holds a NULL, for a row that no value of it equals.
     @Test
     void inMatchesConstantsAndColumns() {
         final Page page = page("b");
         assertThat(rows(call("in", CdbType.BOOLEAN, TEXT, lit("apple"), lit(SUPPLEMENTARY)), page))
-                .containsExactly(true, false, false, false, false, false, true, false);
+                .containsExactly(true, false, null, false, false, false, true, false);
         assertThat(rows(call("in", CdbType.BOOLEAN, TEXT, lit("apple"), COPY), page))
-                .containsExactly(true, false, false, false, false, false, false, true);
+                .containsExactly(true, false, null, false, false, false, false, true);
         assertThat(rows(call("not_in", CdbType.BOOLEAN, TEXT, lit(""), nul(CdbType.VARCHAR)), page))
-                .containsExactly(true, true, false, false, true, true, true, true);
+                .containsExactly(null, null, null, false, null, null, null, null);
     }
 
     private static Page page(final String constant) {
@@ -89,7 +90,7 @@ class TextConstantComparisonTest {
         final Vector out = Functions.compile(expr, NOW_MICROS).eval(page);
         final List<Boolean> rows = new ArrayList<>();
         for (int i = 0; i < page.size; i++) {
-            rows.add(out.getBoolean(i));
+            rows.add(out.isNull(i) ? null : out.getBoolean(i));
         }
         return rows;
     }

@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Function;
 
+import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.internal.exec.pool.Job;
 import dev.marregui.cdb.internal.exec.pool.QueryContext;
 import dev.marregui.cdb.internal.exec.pool.QueryPool;
@@ -28,7 +29,7 @@ import dev.marregui.cdb.internal.vector.Page;
 public final class ExchangeCursor implements FramedCursor {
 
     // the pages of the frames read ahead are counted from when a worker reads them until they are handed out; a frame
-    // that finds no room is read here instead, a page at a time
+    // that finds no room, or has a value out of its range, is read here instead, a page at a time
     private final AheadPages ahead = new AheadPages();
     private final List<Field> fields;
     // what each frame's rows go through before they are read, on the thread that reads the frame; null for nothing
@@ -39,7 +40,7 @@ public final class ExchangeCursor implements FramedCursor {
     private Job<List<Page>> job;
     private int frame;
     private List<Page> pages;
-    // the rows of the frame the workers had no room for, else null
+    // the rows of the frame the workers left to this thread, else null
     private Cursor streaming;
     private int page;
     private boolean closed;
@@ -173,7 +174,11 @@ public final class ExchangeCursor implements FramedCursor {
         return frames().open(f);
     }
 
-    /** Frame {@code f}'s pages through the segment, on any thread; null when there is no room for them. */
+    /**
+     * Frame {@code f}'s pages through the segment, on any thread; null when there is no room for them, or when a row
+     * has a value out of its range: read a page at a time, the rows before it come first, and may be all that is asked
+     * for.
+     */
     private List<Page> pages(final int f) {
         final List<Page> out = new ArrayList<>();
         long bytes = 0L;
@@ -189,6 +194,10 @@ public final class ExchangeCursor implements FramedCursor {
                 out.add(p);
                 source.context().check();
             }
+        } catch (final CdbException e) {
+            RangeStop.ofRange(e);
+            ahead.remove(bytes);
+            return null;
         }
         return out;
     }

@@ -19,7 +19,7 @@ the silent one. Every other type kept a missing value as `NULL`.
 |---|---|
 | How it is kept | One byte a row, as before: 0 false, 1 true, 3 `NULL`. The low bit is the value and the high bit says `NULL`, so `AND`, `OR` and `NOT` need no branch |
 | `NOT`, `AND`, `OR` | Three values, as in standard SQL: `NOT` of `NULL` is `NULL`, `NULL AND false` is false, `NULL OR true` is true |
-| Comparisons | Unchanged: true or false, never `NULL`. Where `alarm` is `NULL`, `alarm = false` is false and `alarm != true` is true |
+| Comparisons | Replaced by [record 41](0041-cdb-postgresql-answers.md): `NULL` when an operand is `NULL`. This record had left them true or false, so that where `alarm` is `NULL`, `alarm = false` was false and `alarm != true` was true |
 | Which columns | Those made from this record on. A column that exists keeps `false` for a missing value, in new rows too, and answers as before |
 | How the two are told apart | A mark on the column's line in `_meta`, `:nullable`. A `BOOLEAN` without it is of the old kind |
 | How an older cdb is stopped | Format 11 for a table with a marked column. An older cdb reads any byte but 0 as true, so a missing alarm would become an alarm. A format it does not know stops its start before it changes a file |
@@ -34,8 +34,8 @@ the change on, and most users would never learn that their silent machines count
 ## 3. Consequences
 
 - A `false` in a new column was sent, or computed from something that was. In an old column it may still mean "missing".
-- `NOT alarm` and `alarm != true` differ where `alarm` is `NULL`. [cdb SQL](../cdb-sql.md#a-boolean-that-is-null) says so with
-  an example.
+- `NOT alarm` and `alarm != true` differed where `alarm` is `NULL`, until [record 41](0041-cdb-postgresql-answers.md).
+  [cdb SQL](../cdb-sql.md#a-boolean-that-is-null) has an example.
 - For tables that exist, values that a query makes itself change: the right side of a `LEFT JOIN` without a match,
   `NULL::BOOLEAN`, a `CASE` with no branch taken and a missing JSON member are `NULL`. `WHERE NOT r.ok` after a `LEFT JOIN`
   drops the rows without a match.

@@ -144,17 +144,18 @@ class FileSourcesTest {
                 .containsExactlyInAnyOrder("3 a", "2 b");
     }
 
-    /// A number in GROUP BY is a position in the select list; a text is a key of one value, so all rows are one group.
+    /// A number in GROUP BY is a position in the select list; a text is none, and is refused.
     @Test
     void aTextInGroupByIsNoPosition() {
-        assertThat(rows("select count(*), 'z' from t group by 'z'")).containsExactly("5 z");
+        assertThatThrownBy(() -> rows("select count(*), 'z' from t group by 'z'")).isInstanceOf(CdbException.class)
+                .hasMessage("cannot group by a text constant; name a column, or give its position [text=z]");
     }
 
     /// The terms a file scan is given leave out no row its filter keeps: bounds on each kind of column, either way
     /// round, with NULL, zero and text with a quote, answer as over a table of the same rows.
     @ParameterizedTest
     @ValueSource(strings = {
-            "x > 1", "1 >= x", "x != 2", "x = 2.0", "x < 2.5", "x between 3 and 1", "x is null", "x in (1, 3)",
+            "x > 1", "1 >= x", "x != 2", "x = 2.0", "x < 2.5", "x between 1 and 3", "x is null", "x in (1, 3)",
             "d > 0", "d = 0.0", "d >= -2.5", "d between -3 and 1", "d is not null",
             "s = 'a'", "s != 'a'", "s > 'a'", "'b' > s", "s >= 'it''s'", "s in ('b')", "s is null",
             "ts < '2026-01-03'", "ts between '2026-01-02' and '2026-01-03'", "ts in '2026-01-02'",
@@ -166,6 +167,15 @@ class FileSourcesTest {
         assertThat(table).isNotEmpty();
         assertThat(rows("select x, s from read_csv('rows.csv', 'x long, d double, ts timestamp')" + tail))
                 .isEqualTo(table);
+    }
+
+    /// BETWEEN with its bounds the wrong way round holds for no row, of a table or of a file.
+    @ParameterizedTest
+    @ValueSource(strings = {"x between 3 and 1", "d between 1 and -3", "ts between '2026-01-03' and '2026-01-02'"})
+    void aReversedBetweenHoldsForNoRow(final String condition) {
+        assertThat(rows("select x from t where " + condition)).isEmpty();
+        assertThat(rows("select x from read_csv('rows.csv', 'x long, d double, ts timestamp') where " + condition))
+                .isEmpty();
     }
 
     /// Files in the order of their timestamp are given the bounds a condition puts on it, both or the one there is; the

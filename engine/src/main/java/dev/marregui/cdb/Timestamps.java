@@ -46,8 +46,8 @@ public final class Timestamps {
         }
         final long nanos = nanosOrNull(micros, 0);
         if (nanos == Long.MIN_VALUE) {
-            throw new CdbException("cannot convert timestamp out of nanosecond range [micros=" + micros + ", min="
-                    + NANOS_RANGE_MIN_MICROS + ", max=" + NANOS_RANGE_MAX_MICROS + ']', -1);
+            throw CdbException.timeOutOfRange("cannot convert timestamp out of nanosecond range [micros=" + micros
+                    + ", min=" + NANOS_RANGE_MIN_MICROS + ", max=" + NANOS_RANGE_MAX_MICROS + ']', -1);
         }
         return nanos;
     }

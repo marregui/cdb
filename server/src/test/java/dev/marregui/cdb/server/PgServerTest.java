@@ -368,21 +368,26 @@ class PgServerTest {
         }
     }
 
-    /// A bind preserves refusal where the grammar or planner requires a partition name or an integer limit.
+    /// A bind preserves refusal where the grammar requires a partition name; a NULL limit, bound or written, is none.
     @Test
-    void boundNullRemainsInvalidForPartitionNamesAndLimit() throws SQLException {
+    void boundNullIsNoPartitionNameAndNoLimit() throws SQLException {
         cdb.run("create table nulls (ts timestamp designated partition by day)");
         try (final Connection connection = DriverManager.getConnection(url("?preferQueryMode=extended"), credentials());
              final Statement statement = connection.createStatement()) {
-            for (final Map.Entry<String, String> test : Map.of(
-                    "select 1 limit ?", "cannot limit by non-constant value",
-                    "alter table nulls drop partition list ?", "expected=partition name").entrySet()) {
-                assertThatThrownBy(() -> statement.execute(test.getKey().replace("?", "null")))
-                        .isInstanceOf(SQLException.class).hasMessageContaining(test.getValue());
-                try (final PreparedStatement query = connection.prepareStatement(test.getKey())) {
-                    query.setNull(1, Types.NULL);
-                    assertThatThrownBy(query::execute).isInstanceOf(SQLException.class)
-                            .hasMessageContaining(test.getValue());
+            final String drop = "alter table nulls drop partition list ?";
+            assertThatThrownBy(() -> statement.execute(drop.replace("?", "null")))
+                    .isInstanceOf(SQLException.class).hasMessageContaining("expected=partition name");
+            try (final PreparedStatement query = connection.prepareStatement(drop)) {
+                query.setNull(1, Types.NULL);
+                assertThatThrownBy(query::execute).isInstanceOf(SQLException.class)
+                        .hasMessageContaining("expected=partition name");
+            }
+            assertThat(single(statement, "select 1 limit null")).isEqualTo("1");
+            try (final PreparedStatement query = connection.prepareStatement("select 1 limit ?")) {
+                query.setNull(1, Types.NULL);
+                try (final ResultSet row = query.executeQuery()) {
+                    assertThat(row.next()).isTrue();
+                    assertThat(row.getLong(1)).isEqualTo(1L);
                 }
             }
         }
@@ -415,22 +420,52 @@ class PgServerTest {
         assertThat(row.getText(0, 6)).isEqualTo("ñ's");
     }
 
-    /// BOOLEAN casts follow QuestDB while simple-mode pgjdbc bindings retain both boolean values.
+    /// BOOLEAN casts read the words PostgreSQL reads, any other text is NULL, and simple-mode pgjdbc bindings retain
+    /// both boolean values.
     @Test
-    void questDbBooleanTextCastsAndSimpleBindings() throws SQLException {
+    void booleanTextCastsAndSimpleBindings() throws SQLException {
         try (final Connection connection = DriverManager.getConnection(url("?preferQueryMode=simple"), credentials());
              final Statement statement = connection.createStatement();
              final PreparedStatement query = connection.prepareStatement("select ?")) {
-            assertThat(single(statement, "select 'TrUe'::BOOL")).isEqualTo("t");
-            for (final String text : new String[] {"t", "yes", "1", "on", "false", "maybe"}) {
-                assertThat(single(statement, "select '" + text + "'::BOOL")).isEqualTo("f");
+            for (final String text : new String[] {"TrUe", "t", "yes", "1", "on"}) {
+                assertThat(single(statement, "select '" + text + "'::BOOL")).as(text).isEqualTo("t");
             }
+            for (final String text : new String[] {"false", "F", "no", "0", "off"}) {
+                assertThat(single(statement, "select '" + text + "'::BOOL")).as(text).isEqualTo("f");
+            }
+            assertThat(single(statement, "select 'maybe'::BOOL")).isNull();
             for (final boolean value : new boolean[] {true, false}) {
                 query.setBoolean(1, value);
                 try (final ResultSet row = query.executeQuery()) {
                     assertThat(row.next()).isTrue();
                     assertThat(row.getBoolean(1)).isEqualTo(value);
                 }
+            }
+        }
+    }
+
+    /// A value past what its type holds has PostgreSQL's SQLSTATE for it in either query mode, and the session goes on.
+    @Test
+    void aValueOutOfRangeHasItsOwnState() throws SQLException {
+        for (final String mode : new String[] {"simple", "extended"}) {
+            try (final Connection connection = DriverManager.getConnection(url("?preferQueryMode=" + mode),
+                    credentials()); final Statement statement = connection.createStatement()) {
+                for (final Map.Entry<String, String> one : Map.of("x + 9223372036854775807", "22003",
+                        "sum(x * 9000000000000000000)", "22003", "99999999999999999999::LONG", "22003",
+                        "dateadd('y', x * 300000, now())", "22008",
+                        "'3000-01-01'::TIMESTAMP::TIMESTAMP_NS", "22008",
+                        "'3000-01-01'::TIMESTAMP_NS", "22008").entrySet()) {
+                    assertThatThrownBy(() -> {
+                        try (final ResultSet rows = statement.executeQuery(
+                                "select " + one.getKey() + " from long_sequence(2)")) {
+                            while (rows.next()) {
+                                assertThat(rows.getString(1)).isNotNull();
+                            }
+                        }
+                    }).as(one.getKey()).isInstanceOfSatisfying(SQLException.class,
+                            e -> assertThat(e.getSQLState()).isEqualTo(one.getValue()));
+                }
+                assertThat(single(statement, "select 1")).isEqualTo("1");
             }
         }
     }

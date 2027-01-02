@@ -29,7 +29,7 @@ import static dev.marregui.cdb.internal.exec.SqlRows.rows;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-/// What every part of a query answers for a BOOLEAN that is NULL. A comparison is true or false, as for any type, and
+/// What every part of a query answers for a BOOLEAN that is NULL. A comparison with it is NULL, as for any type, and
 /// `NOT`, `AND` and `OR` are three-valued; a test that is NULL takes no row and no branch.
 class NullBooleanSqlTest {
 
@@ -77,8 +77,8 @@ class NullBooleanSqlTest {
 
     /// A time range the scan takes over leaves the test of a BOOLEAN beside it as it was.
     @ParameterizedTest
-    @CsvSource({"alarm, 2", "NOT alarm, 2", "alarm != true, 10", "alarm IS NULL, 8", "NOT alarm AND k > 0.5, 2",
-        "alarm = false OR alarm IS NULL, 10"})
+    @CsvSource({"alarm, 2", "NOT alarm, 2", "alarm != true, 2", "alarm IS NOT TRUE, 10", "alarm IS NULL, 8",
+        "NOT alarm AND k > 0.5, 2", "alarm = false OR alarm IS NULL, 10"})
     void aTimeRangeBesideATestOfNull(final String test, final long expected) {
         writeDays(8);
 
@@ -92,20 +92,25 @@ class NullBooleanSqlTest {
             "alarm; true; false; ''",
             "alarm IS NULL; false; false; true",
             "alarm IS NOT NULL; true; true; false",
-            "alarm = true; true; false; false",
-            "alarm = false; false; true; false",
-            "alarm = NULL; false; false; true",
-            "alarm != true; false; true; true",
-            "alarm != false; true; false; true",
-            "alarm != NULL; true; true; false",
-            "alarm = alarm; true; true; true",
-            "alarm IN (true); true; false; false",
-            "alarm IN (false, NULL); false; true; true",
-            "alarm NOT IN (true); false; true; true",
+            "alarm = true; true; false; ''",
+            "alarm = false; false; true; ''",
+            "alarm = NULL; ''; ''; ''",
+            "alarm != true; false; true; ''",
+            "alarm != false; true; false; ''",
+            "alarm != NULL; ''; ''; ''",
+            "alarm IS DISTINCT FROM true; false; true; true",
+            "alarm IS NOT DISTINCT FROM NULL; false; false; true",
+            "alarm IS TRUE; true; false; false",
+            "alarm IS NOT FALSE; true; false; true",
+            "alarm IS UNKNOWN; false; false; true",
+            "alarm = alarm; true; true; ''",
+            "alarm IN (true); true; false; ''",
+            "alarm IN (false, NULL); ''; true; ''",
+            "alarm NOT IN (true); false; true; ''",
             "NOT alarm; false; true; ''",
             "NOT NOT alarm; true; false; ''",
-            "NOT (alarm = false); true; false; true",
-            "NOT (alarm != true); true; false; false",
+            "NOT (alarm = false); true; false; ''",
+            "NOT (alarm != true); true; false; ''",
             "alarm AND false; false; false; false",
             "alarm AND true; true; false; ''",
             "alarm AND NULL; ''; false; ''",
@@ -133,11 +138,11 @@ class NullBooleanSqlTest {
             "alarm::LONG::BOOLEAN; true; false; ''",
             "alarm::DOUBLE::BOOLEAN; true; false; ''",
             "NULL::BOOLEAN; ''; ''; ''",
-            "('yes')::BOOLEAN; false; false; false",
-            "('x' || alarm); xtrue; xfalse; x",
-            "alarm || 'x'; truex; falsex; x",
+            "('yes')::BOOLEAN; true; true; true",
+            "('x' || alarm); xtrue; xfalse; ''",
+            "alarm || 'x'; truex; falsex; ''",
             "concat('a', alarm, 'b'); atrueb; afalseb; ab",
-            "length(alarm::VARCHAR); 4; 5; -1"
+            "length(alarm::VARCHAR); 4; 5; ''"
     })
     void expressionOverTrueFalseAndNull(
             final String expression, final String onTrue, final String onFalse, final String onNull) {
@@ -148,8 +153,8 @@ class NullBooleanSqlTest {
     /// A row is taken only where its test is true: `WHERE`, `HAVING` and the `ON` of a join, over the same tests.
     @ParameterizedTest
     @CsvSource(delimiter = ';', value = {
-            "x; 1", "NOT x; 2", "x IS NULL; 3", "x = false; 2", "x != true; 2,3", "x OR k > 2; 1,3",
-            "NOT (x AND k > 0); 2", "NOT (x AND k > 9); 1,2,3", "x IN (true, NULL); 1,3", "x OR NOT x; 1,2",
+            "x; 1", "NOT x; 2", "x IS NULL; 3", "x = false; 2", "x != true; 2", "x IS NOT TRUE; 2,3", "x OR k > 2; 1,3",
+            "NOT (x AND k > 0); 2", "NOT (x AND k > 9); 1,2,3", "x IN (true, NULL); 1", "x OR NOT x; 1,2",
             "NOT (NOT x); 1"})
     void nullTestTakesNoRow(final String test, final String keys) {
         final String[] expected = keys.split(",");
@@ -180,15 +185,15 @@ class NullBooleanSqlTest {
                 .containsExactly("1|1", "2|2", "3|2", "4|2", "5|2");
     }
 
-    /// NULL sorts before false, and false before true; descending turns the order round.
+    /// False sorts before true, and true before NULL; descending turns the order round.
     @Test
-    void nullSortsFirst() {
-        assertThat(rows(cdb.run("SELECT alarm FROM t ORDER BY alarm"))).containsExactly("", "false", "true");
-        assertThat(rows(cdb.run("SELECT alarm FROM t ORDER BY alarm DESC"))).containsExactly("true", "false", "");
-        assertThat(rows(cdb.run("SELECT alarm FROM t ORDER BY alarm LIMIT 1"))).containsExactly("");
-        assertThat(rows(cdb.run("SELECT alarm FROM t ORDER BY alarm DESC LIMIT 2"))).containsExactly("true", "false");
+    void nullSortsLast() {
+        assertThat(rows(cdb.run("SELECT alarm FROM t ORDER BY alarm"))).containsExactly("false", "true", "");
+        assertThat(rows(cdb.run("SELECT alarm FROM t ORDER BY alarm DESC"))).containsExactly("", "true", "false");
+        assertThat(rows(cdb.run("SELECT alarm FROM t ORDER BY alarm LIMIT 1"))).containsExactly("false");
+        assertThat(rows(cdb.run("SELECT alarm FROM t ORDER BY alarm DESC LIMIT 2"))).containsExactly("", "true");
         assertThat(rows(cdb.run("SELECT k, row_number() OVER (ORDER BY alarm) r FROM t ORDER BY k")))
-                .containsExactly("1|3", "2|2", "3|1");
+                .containsExactly("1|2", "2|1", "3|3");
     }
 
     /// `count` and `count(DISTINCT)` leave NULL out, a conditional count takes no NULL test, and `first` and `last`
@@ -237,29 +242,29 @@ class NullBooleanSqlTest {
                 .containsExactly("1|||1", "2|true||2", "3|false||2");
     }
 
-    /// A join without a match answers NULL, which is not false; two NULLs are equal, as in every comparison.
+    /// A join without a match answers NULL, whose comparison is NULL too; NULL keys match nothing.
     @Test
     void joinsWithoutAMatchAnswerNull() {
         cdb.run("CREATE TABLE r (ts TIMESTAMP, k LONG, alarm BOOLEAN) TIMESTAMP(ts) PARTITION BY DAY");
         cdb.run("INSERT INTO r VALUES ('2026-11-15T00:30:00Z', 2, false), ('2026-11-15T01:30:00Z', 3, NULL)");
         assertThat(rows(cdb.run("SELECT t.k, r.alarm, r.alarm IS NULL n, r.alarm = false f, NOT r.alarm o"
                 + " FROM t LEFT JOIN r ON t.k = r.k ORDER BY t.k")))
-                .containsExactly("1||true|false|", "2|false|false|true|true", "3||true|false|");
+                .containsExactly("1||true||", "2|false|false|true|true", "3||true||");
         assertThat(rows(cdb.run("SELECT t.k, r.k, r.alarm FROM t ASOF JOIN r ORDER BY t.k")))
                 .containsExactly("1||", "2|2|false", "3|3|");
         assertThat(rows(cdb.run("SELECT t.k, r.k FROM t JOIN r ON t.alarm = r.alarm")))
-                .containsExactlyInAnyOrder("2|2", "3|3");
+                .containsExactly("2|2");
     }
 
-    /// `IN (SELECT …)` finds a NULL among the subquery's values, and its opposite is true of a NULL that is not there.
+    /// `IN (SELECT …)` never finds a NULL, and its opposite is true of no row once the subquery answers one.
     @Test
-    void inSubqueryMatchesNull() {
+    void inSubqueryNeverMatchesNull() {
         assertThat(rows(cdb.run("SELECT k FROM t WHERE alarm IN (SELECT alarm FROM t WHERE k > 1) ORDER BY k")))
-                .containsExactly("2", "3");
+                .containsExactly("2");
         assertThat(rows(cdb.run("SELECT k FROM t WHERE alarm NOT IN (SELECT alarm FROM t WHERE k < 2) ORDER BY k")))
-                .containsExactly("2", "3");
+                .containsExactly("2");
         assertThat(rows(cdb.run("SELECT k FROM t WHERE alarm NOT IN (SELECT alarm FROM t WHERE k > 2) ORDER BY k")))
-                .containsExactly("1", "2");
+                .isEmpty();
     }
 
     /// A JSON member that is missing or null reads as NULL, one that is there as its value.
@@ -320,16 +325,18 @@ class NullBooleanSqlTest {
             }
             final long[][] grouped = answer(store, pool, "SELECT alarm, count() c, count(alarm) v, first(alarm) f,"
                     + " last(alarm) l FROM big GROUP BY alarm ORDER BY alarm");
-            assertThat(grouped[0]).containsExactly(Vector.NULL_BOOLEAN, 0, 1);
-            assertThat(grouped[1]).containsExactly(nulls, falses, trues);
-            assertThat(grouped[2]).containsExactly(0, falses, trues);
-            assertThat(grouped[3]).containsExactly(Vector.NULL_BOOLEAN, 0, 1);
-            assertThat(grouped[4]).containsExactly(Vector.NULL_BOOLEAN, 0, 1);
+            assertThat(grouped[0]).containsExactly(0, 1, Vector.NULL_BOOLEAN);
+            assertThat(grouped[1]).containsExactly(falses, trues, nulls);
+            assertThat(grouped[2]).containsExactly(falses, trues, 0);
+            assertThat(grouped[3]).containsExactly(0, 1, Vector.NULL_BOOLEAN);
+            assertThat(grouped[4]).containsExactly(0, 1, Vector.NULL_BOOLEAN);
             assertThat(answer(store, pool, "SELECT DISTINCT alarm FROM big")[0])
                     .containsExactlyInAnyOrder(1, 0, Vector.NULL_BOOLEAN);
             assertThat(answer(store, pool, "SELECT count() c FROM big WHERE alarm")[0]).containsExactly(trues);
             assertThat(answer(store, pool, "SELECT count() c FROM big WHERE NOT alarm")[0]).containsExactly(falses);
             assertThat(answer(store, pool, "SELECT count() c FROM big WHERE alarm != true")[0])
+                    .containsExactly(falses);
+            assertThat(answer(store, pool, "SELECT count() c FROM big WHERE alarm IS DISTINCT FROM true")[0])
                     .containsExactly(falses + nulls);
             assertThat(answer(store, pool, "SELECT count() c FROM big WHERE alarm IS NULL")[0]).containsExactly(nulls);
             assertThat(answer(store, pool, "SELECT NOT alarm a FROM big")[0]).containsExactly(IntStream
@@ -337,9 +344,9 @@ class NullBooleanSqlTest {
             final long[] ascending = answer(store, pool, "SELECT alarm, n FROM big ORDER BY alarm, n")[0];
             final long[] descending = answer(store, pool, "SELECT alarm, n FROM big ORDER BY alarm DESC, n")[0];
             assertThat(ascending).containsExactly(IntStream.range(0, BIG_ROWS)
-                    .mapToLong(i -> i < nulls ? Vector.NULL_BOOLEAN : i < nulls + falses ? 0 : 1).toArray());
+                    .mapToLong(i -> i < falses ? 0 : i < falses + trues ? 1 : Vector.NULL_BOOLEAN).toArray());
             assertThat(descending).containsExactly(IntStream.range(0, BIG_ROWS)
-                    .mapToLong(i -> i < trues ? 1 : i < trues + falses ? 0 : Vector.NULL_BOOLEAN).toArray());
+                    .mapToLong(i -> i < nulls ? Vector.NULL_BOOLEAN : i < nulls + trues ? 1 : 0).toArray());
         }
     }
 

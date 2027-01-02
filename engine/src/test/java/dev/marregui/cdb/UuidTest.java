@@ -92,9 +92,10 @@ class UuidTest {
             assertRows("u > " + text, n -> TEXT_ORDER.compare(u[n], c) > 0);
             assertRows("u <= " + text, n -> TEXT_ORDER.compare(u[n], c) <= 0);
             assertRows(text + "::UUID <= u", n -> TEXT_ORDER.compare(c, u[n]) <= 0);
-            // BETWEEN takes its bounds in either order
             final UUID other = UuidSamples.SORTED.get(3);
             assertRows("u BETWEEN '" + other + "' AND " + text,
+                    n -> TEXT_ORDER.compare(u[n], other) >= 0 && TEXT_ORDER.compare(u[n], c) <= 0);
+            assertRows("u BETWEEN SYMMETRIC '" + other + "' AND " + text,
                     n -> TEXT_ORDER.compare(u[n], other) * TEXT_ORDER.compare(u[n], c) <= 0);
             assertRows("u IN (" + text + ", '" + UuidSamples.NIL + "')",
                     n -> c.equals(u[n]) || UuidSamples.NIL.equals(u[n]));
@@ -124,11 +125,11 @@ class UuidTest {
     void sortsInTheOrderOfTheText() {
         final List<UUID> sorted = new ArrayList<>(Arrays.asList(u));
         sorted.sort(TEXT_ORDER);
-        assertThat(uuids(cdb.run("SELECT u FROM t ORDER BY u"), 0)).isEqualTo(sorted);
-        assertThat(uuids(cdb.run("SELECT u FROM t ORDER BY u DESC"), 0)).isEqualTo(sorted.reversed());
+        assertThat(uuids(cdb.run("SELECT u FROM t ORDER BY u NULLS FIRST"), 0)).isEqualTo(sorted);
+        assertThat(uuids(cdb.run("SELECT u FROM t ORDER BY u DESC NULLS LAST"), 0)).isEqualTo(sorted.reversed());
         assertThat(uuids(cdb.run("SELECT u FROM t WHERE u IS NOT NULL ORDER BY u LIMIT 700"), 0))
                 .isEqualTo(sorted.stream().filter(Objects::nonNull).limit(700).toList());
-        assertThat(uuids(cdb.run("SELECT u FROM t ORDER BY u DESC LIMIT 700"), 0))
+        assertThat(uuids(cdb.run("SELECT u FROM t ORDER BY u DESC NULLS LAST LIMIT 700"), 0))
                 .isEqualTo(sorted.reversed().subList(0, 700));
     }
 

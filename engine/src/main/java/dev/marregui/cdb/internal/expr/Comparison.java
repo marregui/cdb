@@ -17,15 +17,18 @@ import dev.marregui.cdb.internal.vector.SymbolDictionary;
 import dev.marregui.cdb.internal.vector.Vector;
 
 /**
- * Comparisons, {@code in}, {@code not_in} and {@code between}, with QuestDB's NULL rules: two NULLs compare equal, so
- * {@code =}, {@code <=} and {@code >=} are true and the others false; one NULL makes only {@code !=} true. The operands
- * meet in {@link Cast#common}, a text meeting a TIMESTAMP or a UUID is read as one and fails when it is none; doubles
- * compare by value, so -0.0 equals 0.0; UUIDs order as their texts do. {@code between} is false when any operand
- * is NULL and swaps reversed bounds. A text constant meeting a text column is matched against each row's value in
- * place, without decoding the row; for {@code =}, {@code !=} and {@code in}, a SYMBOL row that carries a dictionary
- * key is matched by that key against the constant's key in the same dictionary, resolved once per dictionary. Two
- * JSON operands meet by value in {@code =}, {@code !=} and {@code in} ({@link JsonKeys}); ordering compares two
- * numbers or two strings, and is false for any other pair.
+ * Comparisons, {@code in}, {@code not_in}, {@code between} and {@code between_symmetric}, with PostgreSQL's NULL rules:
+ * a comparison with a NULL is NULL; {@code x in (a, b)} is true where one value equals {@code x}, else NULL where
+ * {@code x} or a value is NULL; {@code between} is {@code x >= low and x <= high}, so a bound that {@code x} is beyond
+ * makes it false whatever the other is, and reversed bounds hold nothing, where {@code between_symmetric} swaps them.
+ * {@code distinct_from} and {@code not_distinct_from} are {@code !=} and {@code =} over a NULL that equals NULL and no
+ * other value, and are never NULL. The operands meet in {@link Cast#common}, a text meeting a TIMESTAMP or a UUID is
+ * read as one and fails when it is none; doubles compare by value, so -0.0 equals 0.0, and NaN is NULL; UUIDs order as
+ * their texts do. A text constant meeting a text column is matched against each row's value in place, without decoding
+ * the row; for the equalities and {@code in}, a SYMBOL row that carries a dictionary key is matched by that key against
+ * the constant's key in the same dictionary, resolved once per dictionary. Two JSON operands meet by value in the
+ * equalities and {@code in} ({@link JsonKeys}); ordering compares two numbers or two strings, and is false for any
+ * other pair of values.
  */
 final class Comparison {
 
@@ -35,6 +38,8 @@ final class Comparison {
     static final int LE = 3;
     static final int GT = 4;
     static final int GE = 5;
+    static final int DISTINCT = 6;
+    static final int NOT_DISTINCT = 7;
 
     /**
      * The constants of an {@code in} over texts or doubles from which a set is probed instead of each constant
@@ -46,14 +51,16 @@ final class Comparison {
     private static final int BOTH_NULL = 2;
     private static final int ONE_NULL = 3;
     private static final int NO_ORDER = 4; // two JSON values that are neither two numbers nor two strings
-    // per operator: the outcome when the left side is less, equal, greater
-    private static final boolean[][] TRUTH = {
-            {false, true, false},
-            {true, false, true},
-            {true, false, false},
-            {true, true, false},
-            {false, false, true},
-            {false, true, true},
+    // per operator: the BOOLEAN's byte for each order, from -1 to NO_ORDER
+    private static final byte[][] TRUTH = {
+            {0, 1, 0, Vector.NULL_BOOLEAN, Vector.NULL_BOOLEAN, 0},
+            {1, 0, 1, Vector.NULL_BOOLEAN, Vector.NULL_BOOLEAN, 1},
+            {1, 0, 0, Vector.NULL_BOOLEAN, Vector.NULL_BOOLEAN, 0},
+            {1, 1, 0, Vector.NULL_BOOLEAN, Vector.NULL_BOOLEAN, 0},
+            {0, 0, 1, Vector.NULL_BOOLEAN, Vector.NULL_BOOLEAN, 0},
+            {0, 1, 1, Vector.NULL_BOOLEAN, Vector.NULL_BOOLEAN, 0},
+            {1, 0, 1, 0, 1, 1},
+            {0, 1, 0, 1, 0, 0},
     };
 
     private Comparison() {
@@ -64,12 +71,13 @@ final class Comparison {
         final VectorFn a = Cast.operand(args.get(0), domain, nowMicros);
         final VectorFn b = Cast.operand(args.get(1), domain, nowMicros);
         if (domain == CdbType.JSON) {
-            return op == EQ || op == NE ? jsonEquality(op, args, a, b, type) : jsonOrdering(op, a, b, type);
+            return isEquality(op) ? jsonEquality(op, args, a, b, type) : jsonOrdering(op, a, b, type);
         }
         final String right = textConstant(args.get(1), domain);
         final String left = right == null ? textConstant(args.get(0), domain) : null;
-        final boolean equality = op == EQ || op == NE;
+        final boolean equality = isEquality(op);
         final KeyedConstant keyed = equality ? new KeyedConstant(right != null ? right : left) : null;
+        final byte[] truth = TRUTH[op];
         final Vector out = Vector.of(CdbType.BOOLEAN, Page.CAPACITY);
         return Cast.exact(page -> {
             final int n = page.size;
@@ -78,11 +86,11 @@ final class Comparison {
                 if (equality) {
                     final int key = keyed.key(x);
                     for (int i = 0; i < n; i++) {
-                        out.setBoolean(i, outcome(op, equalityOrder(x, i, key, right)));
+                        out.setBits(i, truth[equalityOrder(x, i, key, right) + 1]);
                     }
                 } else {
                     for (int i = 0; i < n; i++) {
-                        out.setBoolean(i, outcome(op, order(x, i, right)));
+                        out.setBits(i, truth[order(x, i, right) + 1]);
                     }
                 }
             } else if (left != null) {
@@ -90,11 +98,11 @@ final class Comparison {
                 if (equality) {
                     final int key = keyed.key(y);
                     for (int i = 0; i < n; i++) {
-                        out.setBoolean(i, outcome(op, equalityOrder(y, i, key, left)));
+                        out.setBits(i, truth[equalityOrder(y, i, key, left) + 1]);
                     }
                 } else {
                     for (int i = 0; i < n; i++) {
-                        out.setBoolean(i, outcome(op, reversed(order(y, i, left))));
+                        out.setBits(i, truth[reversed(order(y, i, left)) + 1]);
                     }
                 }
             } else {
@@ -106,7 +114,7 @@ final class Comparison {
                     doubles(op, x, y, n, out);
                 } else {
                     for (int i = 0; i < n; i++) {
-                        out.setBoolean(i, outcome(op, order(x, y, i)));
+                        out.setBits(i, truth[order(x, y, i) + 1]);
                     }
                 }
             }
@@ -154,19 +162,27 @@ final class Comparison {
                 keys[j] = constants[j] == null ? Vector.NO_KEY : keyed[j].key(x);
             }
             for (int i = 0, n = page.size; i < n; i++) {
-                boolean found = false;
-                for (int j = 0; j < evaluated.length && !found; j++) {
-                    found = constants[j] == null
-                            ? outcome(EQ, order(x, evaluated[j], i))
-                            : equalityOrder(x, i, keys[j], constants[j]) == 0;
+                // 0 once a value equals the row's; else above 1 where a NULL was met
+                int met = 1;
+                for (int j = 0; j < evaluated.length && met != 0; j++) {
+                    final int order = constants[j] == null
+                            ? order(x, evaluated[j], i)
+                            : equalityOrder(x, i, keys[j], constants[j]);
+                    met = order == 0 ? 0 : Math.max(met, order);
                 }
-                out.setBoolean(i, found != negated);
+                out.setBits(i, membership(met == 0, met > 1, negated));
             }
             return out;
         }, CdbType.BOOLEAN, type);
     }
 
-    static VectorFn between(final List<Bound> args, final CdbType type, final long nowMicros) {
+    /** {@code args[0] between args[1] and args[2]}; {@code symmetric} where the lower bound may be either of them. */
+    static VectorFn between(
+            final List<Bound> args,
+            final boolean symmetric,
+            final CdbType type,
+            final long nowMicros
+    ) {
         final CdbType domain = Cast.common(args);
         final VectorFn operand = Cast.operand(args.get(0), domain, nowMicros);
         final VectorFn low = Cast.operand(args.get(1), domain, nowMicros);
@@ -178,136 +194,201 @@ final class Comparison {
             final Vector lo = low.eval(page);
             final Vector hi = high.eval(page);
             if (Cast.isLongs(domain)) {
-                longsBetween(x, lo, hi, page.size, out);
+                longsBetween(symmetric, x, lo, hi, page.size, out);
                 return out;
             }
             if (domain == CdbType.DOUBLE) {
-                doublesBetween(x, lo, hi, page.size, out);
+                doublesBetween(symmetric, x, lo, hi, page.size, out);
                 return out;
             }
             for (int i = 0, n = page.size; i < n; i++) {
                 final int toLow = json == null ? order(x, lo, i) : json.of(x, lo, i);
                 final int toHigh = json == null ? order(x, hi, i) : json.of(x, hi, i);
-                final int bounds = json == null ? order(lo, hi, i) : json.of(lo, hi, i);
-                if (toLow > 1 || toHigh > 1) {
-                    out.setBoolean(i, false);
-                } else if (bounds > 0) {
-                    out.setBoolean(i, toHigh >= 0 && toLow <= 0);
-                } else {
-                    out.setBoolean(i, toLow >= 0 && toHigh <= 0);
-                }
+                final byte within = and(TRUTH[GE][toLow + 1], TRUTH[LE][toHigh + 1]);
+                out.setBits(i, symmetric ? or(within, and(TRUTH[GE][toHigh + 1], TRUTH[LE][toLow + 1])) : within);
             }
             return out;
         }, CdbType.BOOLEAN, type);
     }
 
-    // compare of two columns of longs: NULL is the smallest one, so of two unlike values it can only be the smaller,
-    // and the tests beside the orderings drop the row that holds for that reason alone
+    // compare of two columns of longs: every test is made of every row, so the loops hold no branch
     private static void longs(final int op, final Vector x, final Vector y, final int n, final Vector out) {
-        final long none = Vector.NULL_LONG;
         switch (op) {
             case EQ -> {
                 for (int i = 0; i < n; i++) {
-                    out.setBoolean(i, x.getLong(i) == y.getLong(i));
+                    out.setBits(i, bits(x.getLong(i) == y.getLong(i), noLong(x, y, i)));
                 }
             }
             case NE -> {
                 for (int i = 0; i < n; i++) {
-                    out.setBoolean(i, x.getLong(i) != y.getLong(i));
+                    out.setBits(i, bits(x.getLong(i) != y.getLong(i), noLong(x, y, i)));
                 }
             }
             case LT -> {
                 for (int i = 0; i < n; i++) {
-                    out.setBoolean(i, x.getLong(i) < y.getLong(i) & x.getLong(i) != none);
+                    out.setBits(i, bits(x.getLong(i) < y.getLong(i), noLong(x, y, i)));
                 }
             }
             case LE -> {
                 for (int i = 0; i < n; i++) {
-                    out.setBoolean(i, x.getLong(i) == y.getLong(i)
-                            | x.getLong(i) < y.getLong(i) & x.getLong(i) != none);
+                    out.setBits(i, bits(x.getLong(i) <= y.getLong(i), noLong(x, y, i)));
                 }
             }
             case GT -> {
                 for (int i = 0; i < n; i++) {
-                    out.setBoolean(i, x.getLong(i) > y.getLong(i) & y.getLong(i) != none);
+                    out.setBits(i, bits(x.getLong(i) > y.getLong(i), noLong(x, y, i)));
+                }
+            }
+            case GE -> {
+                for (int i = 0; i < n; i++) {
+                    out.setBits(i, bits(x.getLong(i) >= y.getLong(i), noLong(x, y, i)));
+                }
+            }
+            case DISTINCT -> {
+                for (int i = 0; i < n; i++) {
+                    out.setBoolean(i, x.getLong(i) != y.getLong(i));
                 }
             }
             default -> {
                 for (int i = 0; i < n; i++) {
-                    out.setBoolean(i, x.getLong(i) == y.getLong(i)
-                            | x.getLong(i) > y.getLong(i) & y.getLong(i) != none);
+                    out.setBoolean(i, x.getLong(i) == y.getLong(i));
                 }
             }
         }
     }
 
-    // compare of two columns of doubles: a NaN, the NULL, holds in no comparison but !=, so only two of them are tested
+    // compare of two columns of doubles, as longs
     private static void doubles(final int op, final Vector x, final Vector y, final int n, final Vector out) {
         switch (op) {
             case EQ -> {
                 for (int i = 0; i < n; i++) {
-                    out.setBoolean(i, x.getDouble(i) == y.getDouble(i) | bothNaN(x, y, i));
+                    out.setBits(i, bits(x.getDouble(i) == y.getDouble(i), noDouble(x, y, i)));
                 }
             }
             case NE -> {
                 for (int i = 0; i < n; i++) {
-                    out.setBoolean(i, !(x.getDouble(i) == y.getDouble(i) | bothNaN(x, y, i)));
+                    out.setBits(i, bits(x.getDouble(i) != y.getDouble(i), noDouble(x, y, i)));
                 }
             }
             case LT -> {
                 for (int i = 0; i < n; i++) {
-                    out.setBoolean(i, x.getDouble(i) < y.getDouble(i));
+                    out.setBits(i, bits(x.getDouble(i) < y.getDouble(i), noDouble(x, y, i)));
                 }
             }
             case LE -> {
                 for (int i = 0; i < n; i++) {
-                    out.setBoolean(i, x.getDouble(i) <= y.getDouble(i) | bothNaN(x, y, i));
+                    out.setBits(i, bits(x.getDouble(i) <= y.getDouble(i), noDouble(x, y, i)));
                 }
             }
             case GT -> {
                 for (int i = 0; i < n; i++) {
-                    out.setBoolean(i, x.getDouble(i) > y.getDouble(i));
+                    out.setBits(i, bits(x.getDouble(i) > y.getDouble(i), noDouble(x, y, i)));
+                }
+            }
+            case GE -> {
+                for (int i = 0; i < n; i++) {
+                    out.setBits(i, bits(x.getDouble(i) >= y.getDouble(i), noDouble(x, y, i)));
+                }
+            }
+            case DISTINCT -> {
+                for (int i = 0; i < n; i++) {
+                    out.setBoolean(i, !(x.getDouble(i) == y.getDouble(i) | bothNaN(x, y, i)));
                 }
             }
             default -> {
                 for (int i = 0; i < n; i++) {
-                    out.setBoolean(i, x.getDouble(i) >= y.getDouble(i) | bothNaN(x, y, i));
+                    out.setBoolean(i, x.getDouble(i) == y.getDouble(i) | bothNaN(x, y, i));
                 }
             }
         }
+    }
+
+    private static byte and(final byte a, final byte b) {
+        return (a & b) == 0 ? 0 : (byte) (a | b);
+    }
+
+    private static byte or(final byte a, final byte b) {
+        return a == 1 || b == 1 ? 1 : (byte) (a | b);
+    }
+
+    // NULL's byte has every bit true's has, so the two tests need no choice between them
+    private static byte bits(final boolean holds, final boolean unknown) {
+        return (byte) ((holds ? 1 : 0) | (unknown ? Vector.NULL_BOOLEAN : 0));
     }
 
     private static boolean bothNaN(final Vector x, final Vector y, final int i) {
         return Double.isNaN(x.getDouble(i)) & Double.isNaN(y.getDouble(i));
     }
 
-    private static void longsBetween(final Vector x, final Vector lo, final Vector hi, final int n, final Vector out) {
+    private static boolean noDouble(final Vector x, final Vector y, final int i) {
+        return Double.isNaN(x.getDouble(i)) | Double.isNaN(y.getDouble(i));
+    }
+
+    private static boolean noLong(final Vector x, final Vector y, final int i) {
+        return x.getLong(i) == Vector.NULL_LONG | y.getLong(i) == Vector.NULL_LONG;
+    }
+
+    private static boolean isEquality(final int op) {
+        return op == EQ || op == NE || op == DISTINCT || op == NOT_DISTINCT;
+    }
+
+    /** The BOOLEAN's byte of a value in a list or not; {@code unknown} where it or a value listed is NULL. */
+    private static byte membership(final boolean found, final boolean unknown, final boolean negated) {
+        return !found && unknown ? Vector.NULL_BOOLEAN : (byte) (found != negated ? 1 : 0);
+    }
+
+    private static void longsBetween(final boolean symmetric, final Vector x, final Vector lo, final Vector hi,
+            final int n, final Vector out) {
+        final long none = Vector.NULL_LONG;
+        if (symmetric) {
+            for (int i = 0; i < n; i++) {
+                final long v = x.getLong(i);
+                // a NULL bound is the smallest long, so it is the low one
+                final long low = Math.min(lo.getLong(i), hi.getLong(i));
+                out.setBits(i, bits(v >= low & v <= Math.max(lo.getLong(i), hi.getLong(i)), v == none | low == none));
+            }
+            return;
+        }
         for (int i = 0; i < n; i++) {
             final long v = x.getLong(i);
-            final long low = Math.min(lo.getLong(i), hi.getLong(i));
-            // a NULL bound is the smallest long, so it is the low one
-            out.setBoolean(i, low != Vector.NULL_LONG & v >= low & v <= Math.max(lo.getLong(i), hi.getLong(i)));
+            final long low = lo.getLong(i);
+            final long high = hi.getLong(i);
+            final boolean beyond = v != none & (v < low | v > high & high != none);
+            out.setBits(i, beyond ? 0 : bits(true, v == none | low == none | high == none));
         }
     }
 
-    private static void doublesBetween(final Vector x, final Vector lo, final Vector hi, final int n,
-            final Vector out) {
+    private static void doublesBetween(final boolean symmetric, final Vector x, final Vector lo, final Vector hi,
+            final int n, final Vector out) {
+        if (symmetric) {
+            for (int i = 0; i < n; i++) {
+                final double v = x.getDouble(i);
+                // a NaN, the NULL, makes both of these NaN
+                final double low = Math.min(lo.getDouble(i), hi.getDouble(i));
+                final double high = Math.max(lo.getDouble(i), hi.getDouble(i));
+                out.setBits(i, bits(v >= low & v <= high, Double.isNaN(v) | Double.isNaN(low)));
+            }
+            return;
+        }
         for (int i = 0; i < n; i++) {
             final double v = x.getDouble(i);
-            // a NaN, the NULL, makes both of these NaN and every comparison false
-            out.setBoolean(i, v >= Math.min(lo.getDouble(i), hi.getDouble(i))
-                    & v <= Math.max(lo.getDouble(i), hi.getDouble(i)));
+            final double low = lo.getDouble(i);
+            final double high = hi.getDouble(i);
+            // a comparison with a NaN is false, so only a bound that is there finds the value beyond it
+            out.setBits(i, v < low | v > high ? 0
+                    : bits(true, Double.isNaN(v) | Double.isNaN(low) | Double.isNaN(high)));
         }
     }
 
     private static VectorFn jsonOrdering(final int op, final VectorFn a, final VectorFn b, final CdbType type) {
         final JsonOrder order = new JsonOrder();
+        final byte[] truth = TRUTH[op];
         final Vector out = Vector.of(CdbType.BOOLEAN, Page.CAPACITY);
         return Cast.exact(page -> {
             final Vector x = a.eval(page);
             final Vector y = b.eval(page);
             for (int i = 0, n = page.size; i < n; i++) {
-                out.setBoolean(i, outcome(op, order.of(x, y, i)));
+                out.setBits(i, truth[order.of(x, y, i) + 1]);
             }
             return out;
         }, CdbType.BOOLEAN, type);
@@ -324,6 +405,7 @@ final class Comparison {
         // a constant side is keyed once, not per row
         final String right = jsonConstant(args.get(1), keys);
         final String left = right == null ? jsonConstant(args.get(0), keys) : null;
+        final byte[] truth = TRUTH[op];
         final Vector out = Vector.of(CdbType.BOOLEAN, Page.CAPACITY);
         return Cast.exact(page -> {
             final Vector x = right != null ? a.eval(page) : left != null ? b.eval(page) : a.eval(page);
@@ -332,7 +414,7 @@ final class Comparison {
             for (int i = 0, n = page.size; i < n; i++) {
                 final String key = keys.of(x, i);
                 final String other = y == null ? constant : keys.of(y, i);
-                out.setBoolean(i, outcome(op, jsonOrder(key, other)));
+                out.setBits(i, truth[jsonOrder(key, other) + 1]);
             }
             return out;
         }, CdbType.BOOLEAN, type);
@@ -370,11 +452,14 @@ final class Comparison {
             }
             for (int i = 0, n = page.size; i < n; i++) {
                 final String key = keys.of(x, i);
-                boolean found = key == null ? listsNull : constants.contains(key);
-                for (int j = 0; j < evaluated.length && !found; j++) {
-                    found = outcome(EQ, jsonOrder(key, keys.of(evaluated[j], i)));
+                boolean found = key != null && constants.contains(key);
+                boolean unknown = key == null || listsNull;
+                for (int j = 0; j < evaluated.length && !found && key != null; j++) {
+                    final String value = keys.of(evaluated[j], i);
+                    found = key.equals(value);
+                    unknown |= value == null;
                 }
-                out.setBoolean(i, found != negated);
+                out.setBits(i, membership(found, unknown, negated));
             }
             return out;
         }, CdbType.BOOLEAN, type);
@@ -392,14 +477,6 @@ final class Comparison {
             return x == null && y == null ? BOTH_NULL : ONE_NULL;
         }
         return x.equals(y) ? 0 : 1;
-    }
-
-    private static boolean outcome(final int op, final int order) {
-        return switch (order) {
-            case BOTH_NULL -> TRUTH[op][1];
-            case ONE_NULL, NO_ORDER -> op == NE;
-            default -> TRUTH[op][order + 1];
-        };
     }
 
     /**
@@ -483,12 +560,14 @@ final class Comparison {
             }
         }
         final boolean listsNull = nullListed;
+        final byte in = membership(true, listsNull, negated);
+        final byte notIn = membership(false, listsNull, negated);
         final Vector out = Vector.of(CdbType.BOOLEAN, Page.CAPACITY);
         return Cast.exact(page -> {
             final Vector x = operand.eval(page);
             for (int i = 0, n = page.size; i < n; i++) {
-                final boolean found = x.isNull(i) ? listsNull : set.contains(x.uuidHigh(i), x.uuidLow(i));
-                out.setBoolean(i, found != negated);
+                out.setBits(i, x.isNull(i) ? Vector.NULL_BOOLEAN
+                        : set.contains(x.uuidHigh(i), x.uuidLow(i)) ? in : notIn);
             }
             return out;
         }, CdbType.BOOLEAN, type);
@@ -543,12 +622,12 @@ final class Comparison {
             if (sorted == null) {
                 read(page);
             }
+            final byte in = membership(true, nullListed, negated);
+            final byte notIn = membership(false, nullListed, negated);
             final Vector x = operand.eval(page);
             for (int i = 0; i < n; i++) {
-                final boolean found = x.isNull(i)
-                        ? nullListed
-                        : Arrays.binarySearch(sorted, InSet.byValue(x.getDouble(i))) >= 0;
-                out.setBoolean(i, found != negated);
+                out.setBits(i, x.isNull(i) ? Vector.NULL_BOOLEAN
+                        : Arrays.binarySearch(sorted, InSet.byValue(x.getDouble(i))) >= 0 ? in : notIn);
             }
             return out;
         }
@@ -603,8 +682,7 @@ final class Comparison {
     /**
      * {@code in} over a list of LONG or TIMESTAMP constants: one binary search per row in the sorted non-NULL values,
      * instead of one comparison per value. The values are read once, from the first page with a row, as a constant
-     * reads the same on every row; a NULL row is in the list only when the list holds a NULL, as two NULLs compare
-     * equal. Used by one thread at a time, as the function that holds it.
+     * reads the same on every row. Used by one thread at a time, as the function that holds it.
      */
     private static final class LongSet implements VectorFn {
         private final boolean negated;
@@ -629,10 +707,12 @@ final class Comparison {
             if (sorted == null) {
                 read(page);
             }
+            final byte in = membership(true, nullListed, negated);
+            final byte notIn = membership(false, nullListed, negated);
             final Vector x = operand.eval(page);
             for (int i = 0; i < n; i++) {
-                final boolean found = x.isNull(i) ? nullListed : Arrays.binarySearch(sorted, x.getLong(i)) >= 0;
-                out.setBoolean(i, found != negated);
+                out.setBits(i, x.isNull(i) ? Vector.NULL_BOOLEAN
+                        : Arrays.binarySearch(sorted, x.getLong(i)) >= 0 ? in : notIn);
             }
             return out;
         }
@@ -689,18 +769,18 @@ final class Comparison {
             if (listed == null) {
                 read(page);
             }
+            final byte in = membership(true, nullListed, negated);
+            final byte notIn = membership(false, nullListed, negated);
             final Vector x = operand.eval(page);
             resolve(x.symbolDictionary());
             for (int i = 0; i < n; i++) {
-                out.setBoolean(i, contains(x, i) != negated);
+                out.setBits(i, x.isNull(i) ? Vector.NULL_BOOLEAN : contains(x, i) ? in : notIn);
             }
             return out;
         }
 
+        /** Whether the non-NULL text value {@code i} of {@code x} is in the list. */
         private boolean contains(final Vector x, final int i) {
-            if (x.isNull(i)) {
-                return nullListed;
-            }
             final int key = x.symbolKey(i);
             return key == Vector.NO_KEY ? texts.contains(x, i, x.textHash(i)) : Arrays.binarySearch(keys, key) >= 0;
         }

@@ -7,6 +7,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.internal.exec.Executor;
@@ -34,13 +35,13 @@ class CannotFailTest {
 
     static Stream<String> cannotFail() {
         return Stream.of(
-                "now()", "-x", "x + y", "x - y", "x * y", "x / y", "x % y", "d / 0", "d % 0", "abs(x)", "abs(d)",
+                "now()", "-x", "x - y", "x * y", "x / y", "x % y", "d / 0", "d % 0", "abs(x)", "abs(d)",
                 "round(d)", "round(d, 2)", "b AND b", "b OR b", "NOT b", "x IS NULL", "v IS NOT NULL",
                 "CASE WHEN b THEN x ELSE y END", "coalesce(x, y)", "cast(v AS LONG)", "cast(v AS DOUBLE)",
                 "cast(v AS TIMESTAMP)", "cast(d AS LONG)", "cast(x AS VARCHAR)", "v || s", "concat(v, s, x)",
                 "replace(v, 'g', 'x')", "length(v)", "upper(v)", "lower(s)", "hour(at)", "v LIKE 'g%'",
-                "v ILIKE '%A_'", "v LIKE 'o\\_%'", "dateadd('d', 1, at)", "dateadd('M', 1, at)", "dateadd('y', -1, ts)",
-                "dateadd('h', x, ts)");
+                "v ILIKE '%A_'", "v LIKE 'o\\_%'", "dateadd('d', 1, at)", "dateadd('M', 1, at)",
+                "dateadd('y', -1, ts)");
     }
 
     /// The call is one [Functions#cannotFail] answers true for, and evaluating it on every row fails on none.
@@ -51,6 +52,19 @@ class CannotFailTest {
             final String sql = "SELECT " + expr + " FROM t";
             assertThat(Functions.cannotFail(call(store, sql))).as(sql).isTrue();
             assertThat(count(store, sql)).as(sql).isEqualTo(4);
+        }
+    }
+
+    /// Arithmetic is such a call too, and yet one of these rows takes it out of its type's range: a condition still
+    /// moves, and a row another condition would have dropped may raise the error, as in PostgreSQL.
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {"x + y", "dateadd('h', x, ts)"})
+    void arithmeticFailsOnlyOutOfRange(final String expr) {
+        try (final Store store = store()) {
+            final String sql = "SELECT " + expr + " FROM t";
+            assertThat(Functions.cannotFail(call(store, sql))).as(sql).isTrue();
+            assertThatThrownBy(() -> count(store, sql)).as(sql).isInstanceOf(CdbException.class)
+                    .hasMessageStartingWith("value out of range for ");
         }
     }
 

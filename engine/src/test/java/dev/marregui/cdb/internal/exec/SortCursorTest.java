@@ -19,7 +19,7 @@ import static dev.marregui.cdb.internal.exec.RowsFakes.range;
 import static dev.marregui.cdb.internal.exec.RowsFakes.rows;
 import static org.assertj.core.api.Assertions.assertThat;
 
-/// [SortCursor] sorts stably by its keys, NULLs where QuestDB puts them, text by `String.compareTo`.
+/// [SortCursor] sorts stably by its keys, NULLs where the key puts them, text by `String.compareTo`.
 class SortCursorTest {
 
     private static final List<Field> KEY_AND_INDEX = List.of(field("k", CdbType.LONG), field("i", CdbType.LONG));
@@ -54,10 +54,10 @@ class SortCursorTest {
         }
     }
 
-    /// NULL sorts first ascending and last descending for LONG and text keys; a DOUBLE NULL sorts as QuestDB orders
-    /// its NaN, above every number: last ascending, first descending.
+    /// NULL sorts above every value, last ascending and first descending, for a LONG, a DOUBLE and a text alike; a key
+    /// that says where its NULLs go puts them there.
     @Test
-    void placesNullsAsQuestDbDoes() {
+    void placesNullsWhereTheKeySays() {
         final List<Field> fields = List.of(field("l", CdbType.LONG), field("d", CdbType.DOUBLE),
                 field("s", CdbType.VARCHAR));
         final Object[][] input = {{2L, 2.0, "b"}, {null, null, null}, {1L, -1.0, "a"}};
@@ -67,13 +67,14 @@ class SortCursorTest {
                     r -> input[r]), List.of(new Plan.SortKey(c, false)))).rows();
             final List<List<Object>> down = drain(new SortCursor(RowsFakes.cursor(fields, 3, Page.CAPACITY,
                     r -> input[r]), List.of(new Plan.SortKey(c, true)))).rows();
-            if (c == 1) {
-                assertThat(up).as("column %d", c).isEqualTo(rows(input[2], input[0], input[1]));
-                assertThat(down).as("column %d", c).isEqualTo(rows(input[1], input[0], input[2]));
-            } else {
-                assertThat(up).as("column %d", c).isEqualTo(rows(input[1], input[2], input[0]));
-                assertThat(down).as("column %d", c).isEqualTo(rows(input[0], input[2], input[1]));
-            }
+            final List<List<Object>> upFirst = drain(new SortCursor(RowsFakes.cursor(fields, 3, Page.CAPACITY,
+                    r -> input[r]), List.of(new Plan.SortKey(c, false, true)))).rows();
+            final List<List<Object>> downLast = drain(new SortCursor(RowsFakes.cursor(fields, 3, Page.CAPACITY,
+                    r -> input[r]), List.of(new Plan.SortKey(c, true, false)))).rows();
+            assertThat(up).as("column %d", c).isEqualTo(rows(input[2], input[0], input[1]));
+            assertThat(down).as("column %d", c).isEqualTo(rows(input[1], input[0], input[2]));
+            assertThat(upFirst).as("column %d", c).isEqualTo(rows(input[1], input[2], input[0]));
+            assertThat(downLast).as("column %d", c).isEqualTo(rows(input[0], input[2], input[1]));
         }
     }
 

@@ -258,19 +258,20 @@ class JsonSqlTest {
             cdb.run("insert into d values ('{\"a\": 1}', " + T1 + "), ('{\"a\":1.0}', " + T2 + "), ('{\"a\":2}', "
                     + T3 + "), (NULL, " + T4 + ")");
             assertThat(cdb.run("select count() from d where doc = {\"a\":1}").getLong(0, 0)).isEqualTo(2);
-            assertThat(cdb.run("select count() from d where doc != {\"a\":1}").getLong(0, 0)).isEqualTo(2);
+            assertThat(cdb.run("select count() from d where doc != {\"a\":1}").getLong(0, 0)).isEqualTo(1);
             assertThat(cdb.run("select count() from d where doc in ({\"a\":2}, {\"a\":1e0})").getLong(0, 0))
                     .isEqualTo(3);
             assertThat(cdb.run("select count() from d where doc::varchar = '{\"a\":1.0}'").getLong(0, 0))
                     .isEqualTo(1);
-            assertThat(cdb.run("select count() from d where doc = NULL").getLong(0, 0)).isEqualTo(1);
+            assertThat(cdb.run("select count() from d where doc = NULL").getLong(0, 0)).isZero();
+            assertThat(cdb.run("select count() from d where doc is null").getLong(0, 0)).isEqualTo(1);
             cdb.run("create table e (key json, label varchar)");
             cdb.run("insert into e values ('{\"a\":1}', 'one'), ('{\"a\":3}', 'three')");
             assertThat(rows(cdb.run("select d.doc, e.label from d join e on d.doc = e.key order by d.ts")))
                     .containsExactly("{\"a\": 1}|one", "{\"a\":1.0}|one");
             assertThat(cdb.run("select count() from d where doc in (select key from e)").getLong(0, 0)).isEqualTo(2);
             assertThat(cdb.run("select count() from d where doc not in (select key from e)").getLong(0, 0))
-                    .isEqualTo(2);
+                    .isEqualTo(1);
             assertThat(cdb.run("select distinct doc from d").rowCount()).isEqualTo(4);
         }
     }
@@ -980,7 +981,7 @@ class JsonSqlTest {
             assertThat(cdb.run("select count() from t where doc < '{'").getLong(0, 0)).isZero();
             assertThat(cdb.run("select distinct doc from t").rowCount()).isEqualTo(4);
             assertThat(rows(cdb.run("select doc ->> 'a' a, count() from t group by doc ->> 'a' order by a")))
-                    .containsExactly("|2", "1|3");
+                    .containsExactly("1|3", "|2");
         }
     }
 

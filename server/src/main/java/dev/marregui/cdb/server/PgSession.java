@@ -115,6 +115,10 @@ final class PgSession {
     private static final String UNDEFINED_STATEMENT = "26000";
     /** PostgreSQL's {@code statement_completion_unknown}: cdb wrote the change but cannot confirm durability. */
     private static final String STATEMENT_COMPLETION_UNKNOWN = "40003";
+    /** PostgreSQL's {@code numeric_value_out_of_range}: a number past what its type holds. */
+    private static final String NUMBER_OUT_OF_RANGE = "22003";
+    /** PostgreSQL's {@code datetime_field_overflow}: a time past what its type holds. */
+    private static final String TIME_OUT_OF_RANGE = "22008";
     /** PostgreSQL's {@code query_canceled}: a statement stopped by a cancel request or its deadline. */
     private static final String QUERY_CANCELED = "57014";
     /** PostgreSQL's {@code invalid_password}. */
@@ -779,6 +783,10 @@ final class PgSession {
         if (failure.isMemoryBusy() || failure.isOverMemory()) {
             return new Refused(failure.isMemoryBusy() ? OUT_OF_MEMORY : PROGRAM_LIMIT_EXCEEDED, failure.getMessage(),
                     failure);
+        }
+        if (failure.isOutOfRange()) {
+            return new Refused(failure.isTimeOutOfRange() ? TIME_OUT_OF_RANGE : NUMBER_OUT_OF_RANGE,
+                    failure.getMessage(), failure);
         }
         if (!failure.isCancellation()) {
             return failure;

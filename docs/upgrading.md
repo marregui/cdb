@@ -59,6 +59,9 @@ table's file may still hold a higher format than `formats` says. Fix the cause a
 
 A program that embeds cdb gets the same line through `System.Logger`, at level `INFO`.
 
+**Query answers change at 1.17.0.** A comparison with `NULL` is `NULL`, as in PostgreSQL, a number past its range is an
+error, and more: [§3.3](#33-query-answers-that-change-at-1170) has each change and what to write instead.
+
 **No data is rewritten because of an upgrade.** What an older release wrote stays as it is and is read as it is. A
 table's definition changes only when you use something new in that table. A new `BOOLEAN` column is such a thing, and
 the data of a client can make one: [§3.2](#32-a-boolean-made-before-1170).
@@ -83,7 +86,7 @@ older releases, whatever cdb you run.
 | 8 | a `BINARY` column | 1.14.0 and later |
 | 9 | [compression](cdb.md#55-compressed-partitions), `COMPRESSION ON` | 1.15.0 and later |
 | 10 | being the table of a [materialised view](cdb-sql.md#114-materialised-views); the tables the view reads keep their format | 1.16.0 and later |
-| 11 | a `BOOLEAN` column made by 1.17.0 or later: it [can be `NULL`](#32-a-boolean-made-before-1170) | 1.17.0 and later |
+| 11 | a `BOOLEAN` column made by 1.17.0 or later: it [can be `NULL`](#32-a-boolean-made-before-1170); a materialised view made by 1.17.0 or later with a query that [the older rules answer otherwise](#34-views-made-before-1170) | 1.17.0 and later |
 
 A table with several of them has the highest of their formats. **One table decides for the whole data root:** a release
 that does not know its format refuses to start, for the other tables too.
@@ -125,18 +128,14 @@ Up to 1.16.0 cdb stored a missing `BOOLEAN` as `false`. From 1.17.0 on it is `NU
 
 So the columns you have answer as before. A `BOOLEAN` that a query makes itself is now `NULL` where it was `false`: the
 right side of a `LEFT JOIN` without a match, `NULL::BOOLEAN`, a `CASE` with no branch taken and no `ELSE`, and a missing
-JSON member. `WHERE NOT r.ok` after a `LEFT JOIN` therefore drops the rows without a match; `r.ok != true` keeps them.
-
-A [materialised view](cdb-sql.md#114-materialised-views) you have keeps the old rule for all of its query, so the rows
-it stores and the rows it computes agree: a missing `BOOLEAN` is `false` in it, also inside a `count` or a `WHERE`. To
-move a view to the new rule, drop it and create it again.
+JSON member. `WHERE NOT r.ok` after a `LEFT JOIN` therefore drops the rows without a match; `r.ok IS NOT TRUE` keeps
+them. In a [materialised view](#34-views-made-before-1170) you have, such a `BOOLEAN` is still `false`.
 
 **The first new `BOOLEAN` column closes the data root to every older release.**
 You need not write a `CREATE TABLE` for that. A client makes one when it sends `true` or `false` in a field that its
 table lacks, or to a table that does not exist, over [`/write`](cdb.md#32-post-write-rows-in-as-line-protocol) or
-[`/ingest`](cdb.md#35-post-ingesttable-json-lines-in). So does a new materialised view with a `BOOLEAN` in its answer,
-or one that can be `NULL` anywhere in its query, and a view that compares whole rows of a `SELECT *` by `DISTINCT` or a
-set operation such as `UNION`. The log names the table each time its format goes up ([§3.1](#31-the-log-says-when-a-format-goes-up)).
+[`/ingest`](cdb.md#35-post-ingesttable-json-lines-in). Most new [materialised views](#34-views-made-before-1170) close
+it too. The log names the table each time its format goes up ([§3.1](#31-the-log-says-when-a-format-goes-up)).
 
 An older release would read the byte of a `NULL` as `true`, and a missing alarm would become an alarm. That is why it
 has to refuse. The way back is the backup from before the upgrade: [§4](#4-go-back-to-an-older-release).
@@ -163,6 +162,90 @@ leave `NULL`. Give it in the first statement,
 
 The copied `false` values stay `false`: cdb cannot tell which of them were sent and which were missing. Where you know,
 say so: `UPDATE pumps SET alarm = NULL WHERE pump = 'p2'`.
+
+### 3.3 Query answers that change at 1.17.0
+
+From 1.17.0 on cdb follows [PostgreSQL's rules](postgresql.md) where the two differed without need. Search your queries
+for these forms. The last column gives the older answer on 1.17.0.
+
+**`NULL` in a condition.** It was true or false; now it is `NULL`, and `WHERE` drops the row.
+
+| You have | Up to 1.16.0 | From 1.17.0 | For the older answer write |
+|---|---|---|---|
+| `v != 5` | kept the rows where `v` is `NULL` | drops them | `v IS DISTINCT FROM 5` |
+| `NOT (v > 5)` | kept them | drops them | `(v > 5) IS NOT TRUE` |
+| `v NOT IN (1, 7)` | kept them | drops them | `v IS NULL OR v NOT IN (1, 7)` |
+| `v NOT IN (1, NULL)`, or a subquery that answers a `NULL` | the rows but 1 | no row | leave the `NULL` out of the list |
+| `x = NULL`, `x != NULL` | the rows without a value, and those with one | no row | `x IS NULL`, `x IS NOT NULL` |
+| `a = b`, also in `ON` of a join | `NULL` equalled `NULL` | it does not | `a IS NOT DISTINCT FROM b` |
+| `SELECT v > 5` | `false` for a `NULL` | `NULL` | `coalesce(v > 5, false)` |
+| `v BETWEEN 9 AND 1` | the values from 1 to 9 | no row | `v BETWEEN SYMMETRIC 9 AND 1` |
+| `s LIKE ''` | no row | the empty texts | leave the test out |
+
+`DELETE` and `UPDATE` follow the same rules: `DELETE FROM lab WHERE v != 5` now keeps the rows without a `v`.
+
+**Order.** `NULL` came first for every type but `DOUBLE`; now it comes after every value.
+
+| You have | Up to 1.16.0 | From 1.17.0 | For the older answer write |
+|---|---|---|---|
+| `ORDER BY v` | `NULL` first | `NULL` last | `ORDER BY v NULLS FIRST` |
+| `ORDER BY v DESC LIMIT 10` | the 10 largest values | the rows with `NULL`, then the largest | `ORDER BY v DESC NULLS LAST LIMIT 10` |
+| `lag(n, 1, 1.5)`, `lead(n, 1, 1.5)` of a `LONG` | the default as a `LONG`, 1 | a `DOUBLE`, 1.5 | `lag(n, 1, 1)` |
+| `… UNION … ORDER BY t.v`, `GROUP BY 'z'` | taken | refused | `ORDER BY v`; leave the constant out |
+
+**Text and numbers.**
+
+| You have | Up to 1.16.0 | From 1.17.0 | For the older answer write |
+|---|---|---|---|
+| `a \|\| b` with a `NULL` | read it as an empty text | `NULL` | `concat(a, b)` |
+| `length(NULL)` | `-1` | `NULL` | `coalesce(length(s), -1)` |
+| `d::LONG` of a `DOUBLE` | cut the fraction | rounds, halfway to the even number | `(CASE WHEN d < 0 THEN ceil(d) ELSE floor(d) END)::LONG` |
+| `round(d)` | halfway went up | halfway goes to the even number | `floor(d + 0.5)` |
+| `+`, `-`, `*` of a `LONG` past its range | a wrong number, or `NULL` | an error | no way back; `a * 1.0 + b` counts in `DOUBLE` |
+| `+`, `-`, `dateadd` of a timestamp past its range | a wrong instant; `NULL` for `TIMESTAMP_NS` | an error | no way back; test the operands first, in a `CASE` |
+| `s::BOOLEAN` | `false` for any text but `true` | `yes`, `on`, `1` and more are true, a text that is no such word is `NULL` | `coalesce(lower(s) = 'true', false)` |
+| `' 12 '::LONG`, `'+12'::LONG` | `NULL` | 12 | `CASE WHEN s NOT LIKE '% %' AND s NOT LIKE '+%' THEN s::LONG END` |
+| `SELECT 1e`, `SELECT 1_000` | the number 1, named `e` and `_000` | an error, and 1000 | `SELECT 1 AS e` |
+| `v BETWEEN symmetric - 1 AND 5`, `FROM t offset (…)`, with a column or an alias of that name | read the name | read the keyword | put the name in double quotes: `"symmetric" - 1` |
+
+### 3.4 Views made before 1.17.0
+
+A [materialised view](cdb-sql.md#114-materialised-views) from 1.16.0 keeps the older rules for all of its query, so the
+rows it stores and the rows it computes agree. In it `NULL` equals `NULL`, a missing `BOOLEAN` is `false`, and a `LONG`
+or a time past its range does not fail. A query that reads the view follows today's rules. A
+[generated column](cdb-sql.md#generated-columns) keeps its rule too.
+
+Two forms cannot be kept, as the text itself reads otherwise today: `SELECT 1e` and `SELECT 1_000`. A view with one of
+them stops being refreshed and goes on answering the rows it has stored. Before the upgrade, drop such a view and
+create it again with `1 AS e`. After the upgrade, this statement names every view that is no longer refreshed, and the
+server's log has a line for each:
+
+```sql
+SELECT view_name, reason FROM materialized_views() WHERE state = 'invalid';
+```
+
+To move a view to today's rules, take its query from `SELECT view_name, query FROM materialized_views()`, drop it and
+create it again:
+
+```sql
+DROP MATERIALIZED VIEW daily_high;
+CREATE MATERIALIZED VIEW daily_high AS
+SELECT ts, city, max(temp) AS high, sum(rain) AS rain FROM weather SAMPLE BY 1d;
+```
+
+Buckets whose rows the table no longer has are lost with the view, so copy those into a table first.
+
+A view made by 1.17.0 or later has format 11 when the older rules could answer its query otherwise. An older release
+would compute its rows by the older rules, so it refuses the data root. These have it:
+
+- `!=`, `NOT` or `NOT IN` over a value that can be `NULL`, and any comparison of one outside `WHERE`, `HAVING` and `ON`;
+- two values that can both be `NULL` compared with each other, as in a join `ON a.k = b.k`;
+- `+`, `-` or `*` of a `LONG`, or a time shifted by a column;
+- a `DOUBLE` or a text made a `LONG`, `round(x)`, `length`, and texts joined with `||`;
+- an order by a value that can be `NULL`, or of a whole `UNION`;
+- a `BOOLEAN` that can be `NULL`.
+
+Any other view has format 10, and 1.16.0 opens it. `WHERE v > 5` alone is one of those: both rules drop the same rows.
 
 ## 4. Go back to an older release
 
@@ -201,8 +284,8 @@ To make the root fit, start the newer release again and:
    rows a table no longer has are lost, so copy those into a table first.
 2. Drop the columns or tables that need a higher format. A table with a detached partition refuses to drop a column, so
    attach its partitions first. For 1.16.0 or before, that means every `BOOLEAN` column made since 1.17.0, with its
-   values: nothing turns it into one of the old kind. Drop every materialised view made since 1.17.0 that has a
-   `BOOLEAN` in its query or its answer too. Restore the backup instead if you need them there.
+   values: nothing turns it into one of the old kind. Drop every materialised view of
+   [format 11](#34-views-made-before-1170) too. Restore the backup instead if you need them there.
 3. For a release before 1.3.0, attach every Parquet partition, found with
    `SELECT name FROM table_partitions('rooms') WHERE format = 'parquet'`. Keep the disk space of
    [cdb §7.2](cdb.md#72-remove-data-yourself) free. For one before 1.2.0, attach or drop every detached partition.
