@@ -287,12 +287,13 @@ query with paths, two lambdas and a JSON literal, 65 tokens.
 
 | Heap of a parse, in bytes (P1) | Not compiled | Once compiled | Limit |
 |---|---:|---:|---:|
-| `DASHBOARD` | 17,312 | 15,896 | 18,500 |
-| `INSERT` | 252,896 | 243,272 | 270,000 |
-| `JSON` | 16,632 | 15,056 | 16,900 |
-| an INSERT of 1,000 rows | 2,549,648 | 2,453,624 | 12 times that of 100 rows |
+| `DASHBOARD` | 17,320 | 16,928 | 18,500 |
+| `INSERT` | 252,904 | 243,280 | 270,000 |
+| `JSON` | 16,632 | 15,680 | 16,900 |
+| an INSERT of 1,000 rows | 2,477,656 | 2,453,632 | 12 times that of 100 rows |
 
-Code that is not yet compiled, as the test's is, and makes one object of 16 bytes more per token is over each of the first three limits.
+Once compiled, the figure is the highest of three JVMs after 60,000 parses, 6,000 of the 1,000 rows. Code that is not
+yet compiled, as the test's is, and makes one object of 16 bytes more per token is over each of the first three limits.
 
 **Times** are no limits, as they are the machine's. The limit is the ratio to the build before, on one machine: over
 1.10 is slower, and fails the run of `perf.yml` unless a commit accepts it. Measured on 2 January 2027 with Temurin 25;

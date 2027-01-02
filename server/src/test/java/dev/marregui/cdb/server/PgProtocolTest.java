@@ -58,6 +58,8 @@ class PgProtocolTest {
 
     /// Loopback answers in milliseconds; five seconds only bounds a read from a hung server.
     private static final int READ_TIMEOUT_MILLIS = 5_000;
+    /// 40,000 parameters planned once took more than 5 s on a slow machine, and over 20 s with a plan for each.
+    private static final int MANY_PARAMETERS_TIMEOUT_MILLIS = 15_000;
     /// Short enough that a test waits a fraction of a second for the server to close a silent connection.
     private static final int SHORT_TIMEOUT_MILLIS = 200;
     /// The longest pause between two attempts while freed places are still being released.
@@ -1038,6 +1040,7 @@ class PgProtocolTest {
         try (final PgServer server = start(PgServer.STARTUP_TIMEOUT_MILLIS, PgServer.IDLE_TIMEOUT_MILLIS);
              final Client client = new Client(server.port())) {
             client.startup();
+            client.socket.setSoTimeout(MANY_PARAMETERS_TIMEOUT_MILLIS);
             client.parse(sql.toString(), 0);
             client.bindBinary(values);
             client.execute();
