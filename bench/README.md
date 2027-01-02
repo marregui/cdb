@@ -8,7 +8,7 @@ seen in that package. It is for whoever changes one. cdb as a whole is measured 
 
 | | Counts | Times |
 |---|---|---|
-| What | writes of a file, forces, bytes of heap | nanoseconds per row or per block |
+| What | writes of a file, forces, bytes of heap | nanoseconds per row, block or statement |
 | Same on every machine | yes, but for the short-lived objects that compiled code leaves out: a limit on heap is set over what code not yet compiled takes | no |
 | Held by | a test, `*CountsTest`, in every `./gradlew build` | `tools/perf/perf.py`, which runs two builds of the engine in turn and judges the ratio |
 | When it is worse | the build fails | the run of [`perf.yml`](../.github/workflows/perf.yml) fails, unless a commit accepts it ([section 4](#4-accept-a-slowdown)) |
@@ -17,6 +17,34 @@ A force is counted and never timed: its time is the device's. A count that a tes
 counted again here.
 
 ## 2. What is measured
+
+### `internal.sql`
+
+[The contract of the package](../engine/src/main/java/dev/marregui/cdb/internal/sql/CONTRACT.md#10-performance-and-threads)
+holds the figures. The load is [`SqlLoad`](src/main/java/dev/marregui/cdb/internal/sql/SqlLoad.java), for the
+benchmarks and the counts alike: three statements, each of another shape.
+
+| Statement | Tokens | What it exercises |
+|---|---:|---|
+| `DASHBOARD` | 95 | the clauses of a query, keywords, operators, a comment |
+| `INSERT` | 1,403 | 100 rows of literals: the text of a client that writes in batches |
+| `JSON` | 65 | paths, two lambdas, and a JSON literal, which the lexer reads whole |
+
+Each benchmark runs with each statement. Times are per statement.
+
+| Benchmark | The question | What is in the time |
+|---|---|---|
+| `LexerBenchmark.tokenize` | What does it cost to cut a text into tokens? | the tokens and their list |
+| `ParserBenchmark.parse` | What does a statement pay before anything is planned? | the tokens too, and the tree |
+
+A parse starts with its tokens, and they are more than half of it. So a slower lexer shows in both, and a slower grammar
+in `parse` alone.
+
+[`SqlCountsTest`](src/test/java/dev/marregui/cdb/internal/sql/SqlCountsTest.java) counts the heap a parse takes, and
+that it grows as the text does. How deep a text may nest is not counted here: the engine's `ParserDepthTest` holds it.
+
+Not measured: statements that are refused; `nameText` and `createsView`, which read a few characters; `SqlJson` by
+itself, as the lexer runs it in every one of these times.
 
 ### `internal.store.wal`
 
@@ -47,6 +75,7 @@ waiting for a force, whose time is the device's.
 
 1. Each benchmark runs in a JVM of its own: one second of warm-up, then five times 0.2 seconds.
    [`PackageBenchmark`](src/main/java/dev/marregui/cdb/bench/PackageBenchmark.java) says so for all of them.
+   The parser alone warms up for three seconds, as its many methods take longer to be compiled.
 2. The two engines run one after the other, five rounds, and take turns in starting. What slows the machine for a while
    slows both.
 3. The ratio new/old is taken in each round. A benchmark is slower when the median ratio is over 1.10 and at most one
@@ -73,7 +102,7 @@ stays red, the nights pass.
 
 ## 5. Run it
 
-It needs Java 25 and Python 3.13, and takes about five minutes. Leave the machine alone meanwhile.
+It needs Java 25 and Python 3.13, and takes about eight minutes. Leave the machine alone meanwhile.
 
 ```sh
 ./gradlew :bench:benchFolder

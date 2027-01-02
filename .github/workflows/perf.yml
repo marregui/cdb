@@ -10,6 +10,7 @@ on:
       - 'tools/perf/**'
       - '.github/workflows/perf.yml'
       # the packages that have benchmarks
+      - 'engine/src/main/java/dev/marregui/cdb/internal/sql/**'
       - 'engine/src/main/java/dev/marregui/cdb/internal/store/wal/**'
   pull_request:
     paths: *paths
