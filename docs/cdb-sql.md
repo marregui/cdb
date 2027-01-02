@@ -449,8 +449,9 @@ Two columns with the same name get a suffix in the answer: `ts` and `ts_2`. cdb 
 > million steps. The fast way has two phases. *Build*: read one table whole and file its rows in a hash table by the
 > join key. *Probe*: stream the other table and look each row's key up in one step. The work grows with the sum of
 > the two sizes, not their product. cdb uses a hash join when `ON` is one `=` or `IS NOT DISTINCT FROM` with one table
-> on each side: two columns of one type other than `JSON`, or expressions such as `round(r.wind, 0) = c.band` that
-> cannot fail on any row. Texts count as one type,
+> on each side: two columns of one type other than `JSON`, or expressions such as `round(r.wind, 0) = c.band`.
+> An expression that can fail on a row, such as a cast of text from a document, compares pair by pair. Arithmetic on a
+> `LONG` or a time keeps the hash, and fails the statement when it leaves the range. Texts count as one type,
 > `SYMBOL` or `VARCHAR`. A `LONG` with a `DOUBLE` does not: write `k * 1.0 = d`. cdb compares pair by pair otherwise,
 > for a second condition after `AND` too, unless that bounds the right table's time
 > ([section 7.2](#72-rows-within-a-span-of-time)). `EXPLAIN` says which: `by hash` or `every pair tested`, and which
