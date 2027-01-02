@@ -378,6 +378,33 @@ class QueryPoolTest {
         }
     }
 
+    /// While the results are small, three workers run twelve frames and one more past the last one awaited, and no
+    /// further; from a result that is not, one each and one more, to the job's end.
+    @Test
+    void workersRunFurtherAheadWhileTheResultsAreSmall() {
+        final int threads = 3;
+        final int large = 20;
+        final AtomicInteger highest = new AtomicInteger(-1);
+        try (final QueryPool pool = QueryPool.of(threads);
+             final Job<Integer> job = pool.submit(100, f -> {
+                 highest.accumulateAndGet(f, Math::max);
+                 return f;
+             }, context(pool, null), f -> f != large)) {
+            assertThat(job.await(0)).isZero();
+            // awaited is 1: frames below 1 + 4 * threads + 1 may run
+            final int wide = 1 + 4 * threads;
+            assertEventually(() -> highest.get() >= wide, "the wide window's frames ran");
+            LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(ABSENCE_MILLIS));
+            assertThat(highest.get()).isEqualTo(wide);
+            for (int f = 1; f <= 40; f++) {
+                assertThat(job.await(f)).isEqualTo(f);
+            }
+            assertEventually(() -> highest.get() >= 41 + threads, "the narrow window's frames ran");
+            LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(ABSENCE_MILLIS));
+            assertThat(highest.get()).isEqualTo(41 + threads);
+        }
+    }
+
     /// An interrupted await keeps the interrupt status and reports cancellation if the statement was cancelled.
     @ParameterizedTest
     @ValueSource(booleans = {false, true})

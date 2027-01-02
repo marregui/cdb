@@ -67,6 +67,97 @@ class ScanCursorTest {
         assertThat(out.longs()).isEqualTo(range(0, 3000));
     }
 
+    /// Rows kept a few to a chunk fill a page from many chunks, and every row kept comes once, in order, with its
+    /// other columns and its place, whether a chunk keeps none, one, most or all of its rows.
+    @Test
+    void theRowsKeptOfManyChunksFillAPage() {
+        final int n = 40 * Page.CAPACITY + 17;
+        final long[] ts = new long[n];
+        final long[] x = new long[n];
+        final double[] d = new double[n];
+        final List<List<Object>> expected = new ArrayList<>();
+        for (int i = 0; i < n; i++) {
+            final int chunk = i / Page.CAPACITY;
+            final boolean kept = switch (chunk % 20) {
+                case 3, 4 -> true;
+                case 5 -> i % 3 != 0;
+                case 7 -> false;
+                default -> i % 611 == 0;
+            };
+            ts[i] = i;
+            x[i] = kept ? 1L : 0L;
+            d[i] = i / 2.0;
+            if (kept) {
+                expected.add(List.of(1L, i / 2.0, LateReadCursor.position(0, i)));
+            }
+        }
+        final Plan.Scan scan = new Plan.Scan("t", new int[] {1, 2, ScanCursor.POSITION}, Long.MIN_VALUE,
+                Long.MAX_VALUE, List.of(new Plan.ScanTerm(0, Compare.EQ, 1L, Double.NaN, null)), false,
+                List.of(field("x", CdbType.LONG), field("d", CdbType.DOUBLE), field("at", CdbType.LONG)));
+        final RowsFakes.Drained out = drain(new ScanCursor(scan, new RowsFakes.FakeReader(table(),
+                List.of(new RowsFakes.FakePartition(0, n - 1, n, new Object[] {ts, x, d, null})))));
+        assertThat(out.rows()).isEqualTo(expected);
+        assertThat(out.packed()).isTrue();
+    }
+
+    /// Rows kept of two partitions share a page, the second's after the first's, and so does a partition's short last
+    /// chunk, kept whole, after the rows kept of the chunks before it.
+    @Test
+    void theRowsKeptOfTwoPartitionsAndAShortChunkShareAPage() {
+        final int n = 3 * Page.CAPACITY + 40;
+        final List<PartitionReader> parts = new ArrayList<>();
+        final List<List<Object>> expected = new ArrayList<>();
+        for (int part = 0; part < 2; part++) {
+            final long[] ts = new long[n];
+            final long[] x = new long[n];
+            final double[] d = new double[n];
+            for (int i = 0; i < n; i++) {
+                final boolean kept = i % 300 == 7 || i >= 3 * Page.CAPACITY;
+                ts[i] = (long) part * n + i;
+                x[i] = kept ? 1L : 0L;
+                d[i] = ts[i] / 2.0;
+                if (kept) {
+                    expected.add(List.of(1L, d[i]));
+                }
+            }
+            parts.add(new RowsFakes.FakePartition(ts[0], ts[n - 1], n, new Object[] {ts, x, d, null}));
+        }
+        final Plan.Scan scan = new Plan.Scan("t", new int[] {1, 2}, Long.MIN_VALUE, Long.MAX_VALUE,
+                List.of(new Plan.ScanTerm(0, Compare.EQ, 1L, Double.NaN, null)), false,
+                List.of(field("x", CdbType.LONG), field("d", CdbType.DOUBLE)));
+        final RowsFakes.Drained out = drain(new ScanCursor(scan, new RowsFakes.FakeReader(table(), parts)));
+        assertThat(out.rows()).isEqualTo(expected);
+        assertThat(out.pages()).hasSize(1);
+    }
+
+    /// Of several damaged values the error names the one of the earliest chunk, whichever column it is in and whether
+    /// the condition or the read of the rows kept meets it.
+    @Test
+    void theErrorNamesTheEarliestDamagedChunk() {
+        final int n = 4 * Page.CAPACITY;
+        final long[] ts = new long[n];
+        final double[] d = new double[n];
+        final String[] s = new String[n];
+        for (int i = 0; i < n; i++) {
+            ts[i] = i;
+            d[i] = i % 100 == 0 ? 1.0 : 0.0;
+            s[i] = "s";
+        }
+        final Plan.Scan scan = new Plan.Scan("t", new int[] {2, 1, 3}, Long.MIN_VALUE, Long.MAX_VALUE,
+                List.of(new Plan.ScanTerm(0, Compare.EQ, 0L, 1.0, null)), false,
+                List.of(field("d", CdbType.DOUBLE), field("x", CdbType.LONG), field("s", CdbType.SYMBOL)));
+        // the row from which each of the columns x, d and s is damaged, and the column the error is to name
+        final int[][] cases = {{2_100, n, 1_100, 3}, {1_100, n, 2_100, 1}, {n, 2_048, 1_100, 3}, {n, 2_048, n, 2}};
+        for (final int[] damaged : cases) {
+            final RowsFakes.FakePartition rows = new RowsFakes.FakePartition(0, n - 1, n, new Object[] {ts, ts, d, s});
+            final PartitionReader broken = new DamagedPartition(rows, damaged);
+            try (final ScanCursor cursor = new ScanCursor(scan, new RowsFakes.FakeReader(table(), List.of(broken)))) {
+                assertThatThrownBy(cursor::next).isInstanceOf(DamagedPartition.Damage.class)
+                        .extracting(e -> ((DamagedPartition.Damage) e).column).isEqualTo(damaged[3]);
+            }
+        }
+    }
+
     /// A filtered scan of long texts, whose pages hold a few rows of a chunk each, selects every row once and gives
     /// each kept one once, in time order and newest first.
     @Test

@@ -17,6 +17,7 @@ import dev.marregui.cdb.internal.exec.pool.QueryContext;
 import dev.marregui.cdb.internal.expr.Functions;
 import dev.marregui.cdb.internal.expr.VectorFn;
 import dev.marregui.cdb.internal.plan.Bound;
+import dev.marregui.cdb.internal.plan.ColumnUse;
 import dev.marregui.cdb.internal.plan.Plan;
 import dev.marregui.cdb.internal.vector.Cursor;
 import dev.marregui.cdb.internal.vector.Field;
@@ -68,6 +69,8 @@ final class SampleByCursor implements Cursor {
     // the bucket's start, then the keys
     private final List<CdbType> tableTypes;
     private final int timestampColumn;
+    // whether a key or an aggregate reads the timestamp too, whose every value it then needs; true without frames
+    private final boolean timestampRead;
     // asked for a cancel while the buckets are sorted
     private final QueryContext ctx;
     private final String unit;
@@ -112,6 +115,7 @@ final class SampleByCursor implements Cursor {
             count = spec.count();
             unit = spec.unit();
             timestampColumn = spec.timestampColumn();
+            timestampRead = source == null || readsTimestamp(spec, source.fields().size());
             nanos = fields.getFirst().type() == CdbType.TIMESTAMP_NS;
             nanosStride = "n".equals(unit);
             strideInUnit = AggBuckets.fixedStride(count, unit);
@@ -225,6 +229,18 @@ final class SampleByCursor implements Cursor {
         return parsed;
     }
 
+    // whether a key or an aggregate of spec, over rows of `columns` columns, reads the timestamp
+    private static boolean readsTimestamp(final Plan.SampleBy spec, final int columns) {
+        final boolean[] read = new boolean[columns];
+        for (final Bound key : spec.keys()) {
+            ColumnUse.mark(key, read);
+        }
+        for (final Bound agg : spec.aggs()) {
+            ColumnUse.mark(agg, read);
+        }
+        return read[spec.timestampColumn()];
+    }
+
     private void closeInput() {
         if (source != null) {
             source.close();
@@ -237,7 +253,9 @@ final class SampleByCursor implements Cursor {
     private AggTable partial(final int frame) {
         final Accumulation partial = new Accumulation(new AggTable(tableTypes, spec.aggs(), nowMicros),
                 source.risesByRow(timestampColumn));
-        try (final Cursor rows = source.open(frame)) {
+        try (final Cursor rows = partial.rising && !timestampRead
+                ? source.openBuckets(frame, timestampColumn, strideInUnit)
+                : source.open(frame)) {
             Page page;
             while ((page = rows.borrow()) != null) {
                 source.context().check();

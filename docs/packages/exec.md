@@ -148,6 +148,11 @@ The planner moves simple conditions, such as `temp > 20`, into the scan as *term
 1,024 rows and lets `select` test it term by term. Each term looks only at the rows the one before it left. Then
 `gather` copies the other columns for the rows still standing.
 
+When few rows of a chunk are left, each lies far from the next, and reading it waits for main memory. So
+`gatherChunks` notes the rows left of one chunk after another until the page is full, then reads each column once for
+all of them, and the processor fetches several at a time. Where a page holds long texts, runs newest first or has a
+selector of the filter above, each chunk is gathered by itself.
+
 Equalities go first at the start. Every 8 chunks, `reorder` sorts the terms by the share of rows each one kept, and
 halves the old counts so newer data weighs more. Four rules make this safe:
 
@@ -200,6 +205,12 @@ In a scan by the table's designated timestamp the times of a page never fall. Fo
 `SampleByCursor` then finds the end of a bucket by binary search, instead of a look at every row. Without keys it hands
 the buckets to `AggTable.addRuns` as runs, so nothing is looked up per row. Months, years and strides in nanoseconds
 take the loop over the rows.
+
+Over a plain scan, with no condition but the time range, the times between a bucket's first and last row need not be
+read at all. `FrameSource.openBuckets` gives a cursor that searches once for the row where a bucket ends, and sets only
+the first and the last time of each page before it. It does so while a bucket is longer than 8,192 rows or so, and where
+no key or aggregate reads the time as well. Elsewhere, and in the page in which a bucket ends, every time is read. The
+pages hold the same rows either way, as the last digits of a sum depend on them.
 
 ### 2.6 Rows kept in memory
 

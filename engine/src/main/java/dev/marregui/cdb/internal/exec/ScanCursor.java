@@ -8,6 +8,7 @@ import org.jetbrains.annotations.TestOnly;
 
 import dev.marregui.cdb.CdbException;
 import dev.marregui.cdb.CdbType;
+import dev.marregui.cdb.Timestamps;
 import dev.marregui.cdb.internal.plan.Plan;
 import dev.marregui.cdb.internal.store.TableReader;
 import dev.marregui.cdb.internal.store.partition.PartitionReader;
@@ -38,6 +39,8 @@ import dev.marregui.cdb.internal.vector.Vector;
  * The whole-scan cursor owns the reader and closes it after the last page, or on {@link #close()}; a frame's cursor
  * reads only that frame's rows, in the same order, and leaves the reader to its owner. {@link #borrow} refills one
  * page of the cursor's own instead of allocating one per call.
+ * A frame's cursor made for buckets of time reads no timestamp of a page that lies inside a long bucket
+ * ({@link FrameSource#openBuckets}).
  */
 final class ScanCursor implements Cursor {
 
@@ -54,6 +57,9 @@ final class ScanCursor implements Cursor {
     // chunks between two probes, each running one of the terms that run after another first, in turn: one chunk in
     // 64 in another order, against a term measured again within 64 chunks per term; not tuned
     private static final int PROBE_CHUNKS = 64;
+    // a bucket's end is searched for where this many rows take less time than a bucket: the search reads some 18
+    // timestamps, each likely out of the processor's cache, against the 8,192 it saves; not tuned
+    private static final int BUCKET_ROWS = 8 * Page.CAPACITY;
 
     private final List<Field> fields;
     private final int[] columns;
@@ -75,6 +81,13 @@ final class ScanCursor implements Cursor {
     private final int boundPosition;
     private final boolean newestFirst;
     private final boolean ownsReader;
+    // whether the rows kept of many chunks are read together: each is likely out of the processor's cache, which
+    // fetches several at once when one loop asks for them
+    private final boolean gathersChunks;
+    // the position of the timestamp whose buckets the reader wants, -1 for none, and one of its values
+    private final int bucketPosition;
+    private final Vector bucketTime;
+    private final long strideMicros;
     private final int[] sel;
     // the indexes of terms in the order they run, most selective first
     private final int[] order;
@@ -111,13 +124,17 @@ final class ScanCursor implements Cursor {
     private int sinceProbe;
     // the place in order of the term the next probe runs first, from 1
     private int probe = 1;
+    // the rows from lo to bucketEnd are in the bucket of bucketTime; not above lo when that is not known
+    private long bucketEnd;
+    // false once the frame's buckets are found too short to search for, or to have no end
+    private boolean searchesBuckets;
 
     ScanCursor(final Plan.Scan scan, final TableReader reader) {
         this(scan, reader, null);
     }
 
     ScanCursor(final Plan.Scan scan, final TableReader reader, final boolean[] reads) {
-        this(scan, reader, reads, null, null, true, null, -1);
+        this(scan, reader, reads, null, null, true, null, -1, -1, 0L);
     }
 
     /** The rows of {@code frame} alone, in scan order; the cursor does not close {@code reader}. */
@@ -138,7 +155,19 @@ final class ScanCursor implements Cursor {
             final RuntimeBound bound,
             final int at
     ) {
-        this(scan, reader, reads, frame, selector, false, bound, at);
+        this(scan, reader, reads, frame, selector, false, bound, at, -1, 0L);
+    }
+
+    /** The rows of {@code frame}, as {@link FrameSource#openBuckets} gives them for the timestamp at {@code at}. */
+    ScanCursor(
+            final Plan.Scan scan,
+            final TableReader reader,
+            final boolean[] reads,
+            final Frames.Frame frame,
+            final int at,
+            final long strideMicros
+    ) {
+        this(scan, reader, reads, frame, null, false, null, -1, at, strideMicros);
     }
 
     // frame null: every partition's rows in range
@@ -150,8 +179,12 @@ final class ScanCursor implements Cursor {
             final ScanFilter.Selector selector,
             final boolean ownsReader,
             final RuntimeBound bound,
-            final int boundPosition
+            final int boundPosition,
+            final int bucketPosition,
+            final long strideMicros
     ) {
+        this.bucketPosition = bucketPosition;
+        this.strideMicros = strideMicros;
         this.selector = selector;
         this.bound = bound;
         this.boundPosition = boundPosition;
@@ -174,10 +207,13 @@ final class ScanCursor implements Cursor {
                 }
             }
             textColumns = textColumns(columns, types, live);
+            bucketTime = bucketPosition < 0 ? null : Vector.of(types[bucketPosition], 1);
+            searchesBuckets = bucketPosition >= 0;
             terms = scan.terms().toArray(new Plan.ScanTerm[0]);
             newestFirst = scan.newestFirst();
             final boolean selects = terms.length > 0 || selector != null || bound != null;
             sel = selects ? new int[Page.CAPACITY] : null;
+            gathersChunks = selects && selector == null && textColumns.length == 0 && !newestFirst;
             order = new int[terms.length];
             // equalities first, each group as written: a first guess, as an equality most often keeps fewer rows than
             // a range or an inequality, which the re-orderings correct. Each frame's cursor starts from it, and a
@@ -263,6 +299,13 @@ final class ScanCursor implements Cursor {
                 out = Page.allocate(fields);
             }
             final PartitionReader p = partitions.get(partition);
+            if (gathersChunks) {
+                gatherChunks(p, out);
+                if (out.isFull()) {
+                    return out;
+                }
+                continue;
+            }
             final Page dst = out.size == 0 ? out : scratch();
             if (dst != out) {
                 dst.clear();
@@ -329,6 +372,9 @@ final class ScanCursor implements Cursor {
      * {@code textRoom}, every one of them, into {@code dst} from 0.
      */
     private int readAll(final PartitionReader p, final int room, final long textRoom, final Page dst) {
+        if (searchesBuckets && lo >= bucketEnd) {
+            bucketEnd = bucketEnd(p);
+        }
         final int most = (int) Math.min(room, hi - lo);
         final int n = fitting(p, newestFirst ? hi - most : lo, most, textRoom);
         final long from = newestFirst ? hi - n : lo;
@@ -390,6 +436,37 @@ final class ScanCursor implements Cursor {
                 chunkRows >>= 1;
             }
         }
+    }
+
+    /**
+     * The end of the rows from {@link #lo} on that are in one bucket, whose time it leaves in {@link #bucketTime}; 0
+     * when the frame's buckets are not searched for.
+     */
+    private long bucketEnd(final PartitionReader p) {
+        final int column = columns[bucketPosition];
+        final boolean nanos = types[bucketPosition] == CdbType.TIMESTAMP_NS;
+        final long farMicros = micros(p, column, Math.min(lo + BUCKET_ROWS, hi) - 1L, nanos);
+        final long tsMicros = micros(p, column, lo, nanos);
+        final long startMicros = Math.floorDiv(tsMicros, strideMicros) * strideMicros;
+        final long endMicros = startMicros + strideMicros;
+        final long endInUnit = nanos ? endMicros * 1_000L : endMicros;
+        // a NULL has no bucket, and at either end of the range of a long a bucket's start or end wraps
+        final boolean ends = !bucketTime.isNull(0) && startMicros <= tsMicros && endMicros > tsMicros
+                && (!nanos || endInUnit / 1_000L == endMicros);
+        // the rows are in time order, so a span below 0 is one past the range of a long
+        final long spanMicros = farMicros - tsMicros;
+        if (!ends || spanMicros < 0L || spanMicros > strideMicros) {
+            searchesBuckets = false;
+            return 0L;
+        }
+        return Math.min(hi, p.rowAtOrAfter(column, endInUnit));
+    }
+
+    // the time of row, left as it is stored in bucketTime
+    private long micros(final PartitionReader p, final int column, final long row, final boolean nanos) {
+        p.read(column, row, 1, bucketTime, 0);
+        final long tsInUnit = bucketTime.getLong(0);
+        return nanos ? Timestamps.microsFloor(tsInUnit) : tsInUnit;
     }
 
     /** The indexes of the scan's terms in the order the cursor runs them now. */
@@ -583,7 +660,10 @@ final class ScanCursor implements Cursor {
     private void read(final PartitionReader p, final long from, final int n, final Page dst) {
         for (final int c : live) {
             final Vector v = dst.columns[c];
-            if (selector != null && selector.holds(c)) {
+            if (c == bucketPosition && from + n <= bucketEnd) {
+                v.setLong(0, bucketTime.getLong(0));
+                v.setLong(n - 1, bucketTime.getLong(0));
+            } else if (selector != null && selector.holds(c)) {
                 selector.copy(c, 0, n, v);
             } else if (columns[c] == POSITION) {
                 for (int i = 0; i < n; i++) {
@@ -594,6 +674,82 @@ final class ScanCursor implements Cursor {
                     v.makeTextRoom(p.textBytes(columns[c], from, n));
                 }
                 p.read(columns[c], from, n, v, 0);
+            }
+        }
+    }
+
+    // the rows the terms keep of the partition's next chunks, as many as out has room for, after those it holds
+    private void gatherChunks(final PartitionReader p, final Page out) {
+        final int room = Page.CAPACITY - out.size;
+        int count = 0;
+        while (count < room && lo < hi) {
+            if (left == 0) {
+                try {
+                    left = selectChunk(p);
+                } catch (final RuntimeException e) {
+                    // a damaged value among the rows kept before this chunk is the one to report
+                    fetchKept(p, out, count);
+                    throw e;
+                }
+                open = 0;
+            }
+            final int taken = Math.min(left, room - count);
+            final boolean whole = taken == chunkRows && count == 0 && out.size == 0;
+            if (whole) {
+                read(p, chunk, taken, out);
+            } else if (live.length > 0) {
+                for (int i = 0; i < taken; i++) {
+                    rows[count + i] = chunk + sel[open + i];
+                }
+            }
+            open += taken;
+            left -= taken;
+            if (left == 0) {
+                // the scan is past the chunk only once its last row is taken: fill reads lo and hi to tell the end
+                lo = chunk + chunkRows;
+            }
+            if (whole) {
+                out.size = taken;
+                return;
+            }
+            count += taken;
+        }
+        fetchKept(p, out, count);
+        out.size += count;
+    }
+
+    // the first count of rows, after those out holds. Where one is damaged, the rows are read again chunk by chunk, so
+    // that of several the error names the one a read of each chunk by itself meets first
+    private void fetchKept(final PartitionReader p, final Page out, final int count) {
+        if (count == 0) {
+            return;
+        }
+        try {
+            fetchKept(p, out, 0, count);
+        } catch (final RuntimeException e) {
+            int from = 0;
+            while (from < count) {
+                final long chunkOfRow = (rows[from] - starts[partition]) / Page.CAPACITY;
+                int to = from + 1;
+                while (to < count && (rows[to] - starts[partition]) / Page.CAPACITY == chunkOfRow) {
+                    to++;
+                }
+                fetchKept(p, out, from, to);
+                from = to;
+            }
+            throw e;
+        }
+    }
+
+    private void fetchKept(final PartitionReader p, final Page out, final int from, final int to) {
+        for (final int c : live) {
+            final Vector v = out.columns[c];
+            if (columns[c] == POSITION) {
+                for (int i = from; i < to; i++) {
+                    v.setLong(out.size + i, LateReadCursor.position(partitionIndexes[partition], rows[i]));
+                }
+            } else {
+                p.fetch(columns[c], rows, from, to - from, v, out.size + from);
             }
         }
     }

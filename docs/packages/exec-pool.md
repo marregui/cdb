@@ -57,6 +57,12 @@ Two rules follow, and both matter to an operator's author:
 - **Workers cannot run far ahead.** They claim frames only up to `threads + 1` past the last one awaited, the *window*.
   A finished partial takes memory until the consumer merges it, and the window bounds how many wait.
 
+With that window a single slow frame, on one of a machine's slower cores for example, soon leaves the other workers with
+nothing to claim. So `submit` takes a test for a small result, and the window is `4 * threads + 1` while every result
+passes it. The thread that makes the first larger one puts the window back to `threads + 1`, for the rest of the job,
+before it takes another frame. So no more large partials wait than before. `AggTable.mergeFrames` calls a partial of at
+most 128 KiB small.
+
 `await` gives a result out once and lets go of it, so a partial that has been merged can be freed while later ones run.
 
 ### 2.3 A frame's life, and failures
