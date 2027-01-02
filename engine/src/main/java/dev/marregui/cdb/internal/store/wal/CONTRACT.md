@@ -497,7 +497,7 @@ log.
 
 ### Figures
 
-The load is 10,000 rows of six columns, two of them texts, in commits of one row or of 1,000
+The load is rows of six columns, two of them texts: 10,000 in commits of one row or of 1,000, and blocks of 1,000
 ([bench](../../../../../../../../../../bench/README.md)).
 
 **Counts** are limits. [`WalCountsTest`](../../../../../../../../../../bench/src/test/java/dev/marregui/cdb/internal/store/wal/WalCountsTest.java) holds them in every build.
@@ -509,20 +509,21 @@ The load is 10,000 rows of six columns, two of them texts, in commits of one row
 | Heap a commit takes, in bytes (P4) | 1,088; about 800 once compiled | 59,768; 59,504 once compiled | 1,300 and 62,000: an object more per row passes the second |
 | Heap that two copies of 10,000 rows take, in bytes (P4) | | 3,376 | 10,000, a byte a row |
 
-**Times** are no limits, as they are the machine's: an Apple M2 Max, Temurin 25.0.5.1, files in memory, commit
-`4876225`. The limit is the ratio to the build before, on one machine: over 1.10 is slower.
+**Times** are no limits, as they are the machine's. The limit is the ratio to the build before, on one machine: over
+1.10 is slower. Measured on 2 January 2027 with Temurin 25 and files in memory; the engine is that of commit `4876225`.
+GitHub's column is the lowest and the highest of its machines, 20 for the log and the arenas, 9 for the blocks.
 
-| Benchmark | ns | Per |
-|---|---:|---|
-| `WalBenchmark.write`, commits of 1 row | 21,900 | row |
-| `WalBenchmark.write`, commits of 1,000 rows | 52 | row |
-| `WalBenchmark.scan`, commits of 1 row | 615 | row |
-| `WalBenchmark.scan`, commits of 1,000 rows | 147 | row |
-| `RowBlockBenchmark.fill` | 37 | row |
-| `RowBlockBenchmark.copyRange` | 4.2 | row |
-| `RowBlockBenchmark.copyPicked` | 71 | row |
-| `BlockArenasBenchmark.alone` | 61 | block |
-| `BlockArenasBenchmark.contended`, four threads | 396 | block and thread |
+| Benchmark | Apple M2 Max, ns | GitHub's Linux machines, ns | Per |
+|---|---:|---:|---|
+| `WalBenchmark.write`, commits of 1 row | 21,900 | 2,180 to 7,340 | row |
+| `WalBenchmark.write`, commits of 1,000 rows | 52 | 28 to 72 | row |
+| `WalBenchmark.scan`, commits of 1 row | 615 | 738 to 1,490 | row |
+| `WalBenchmark.scan`, commits of 1,000 rows | 147 | 56 to 122 | row |
+| `RowBlockBenchmark.fill` | 37 | 29 to 67 | row |
+| `RowBlockBenchmark.copyRange` | 4.4 | 4.0 to 6.7 | row |
+| `RowBlockBenchmark.copyPicked` | 79 | 52 to 103 | row |
+| `BlockArenasBenchmark.alone` | 61 | 81 to 135 | block |
+| `BlockArenasBenchmark.contended`, four threads | 396 | 430 to 810 | block and thread |
 
 ### Threads
 
