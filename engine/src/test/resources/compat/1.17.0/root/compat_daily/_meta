@@ -1,0 +1,13 @@
+format=10
+name=compat_daily
+partitionBy=DAY
+timestamp=0
+ttl=0
+dedup=
+view=U0VMRUNUIHRzLCBzeW0sIGNvdW50KCkgQVMgbiwgc3VtKGwpIEFTIHRvdGFsIEZST00gY29tcGF0IFNBTVBMRSBCWSAxZA==
+refresh=ON_READ:0
+viewInput=EXACT,1,d,0,0,compat
+col=ts:TIMESTAMP
+col=sym:SYMBOL:capacity=256
+col=n:LONG
+col=total:LONG

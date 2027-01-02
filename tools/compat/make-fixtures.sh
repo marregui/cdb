@@ -8,7 +8,7 @@
 # (default build/compat-fixtures); the test run itself needs none of this, only the committed fixtures.
 set -euo pipefail
 
-RELEASES="1.0.0 1.1.0 1.2.0 1.3.0 1.4.0 1.5.0 1.5.1 1.5.2 1.5.3 1.6.0 1.7.0 1.8.0 1.9.0 1.10.0 1.10.1 1.10.2 1.11.0 1.12.0 1.13.0 1.14.0 1.15.0 1.16.0"
+RELEASES="1.0.0 1.1.0 1.2.0 1.3.0 1.4.0 1.5.0 1.5.1 1.5.2 1.5.3 1.6.0 1.7.0 1.8.0 1.9.0 1.10.0 1.10.1 1.10.2 1.11.0 1.12.0 1.13.0 1.14.0 1.15.0 1.16.0 1.17.0"
 # DETACH ... TO PARQUET exists from this release on; a fixture from it or later must hold a Parquet partition
 PARQUET_SINCE="1.3.0"
 # UUID, array and generated columns exist from the first of these on, BINARY from the second; a fixture must hold them
@@ -18,8 +18,10 @@ BINARY_SINCE="1.14.0"
 COMPRESSED_SINCE="1.15.0"
 # a fixture from this release on must hold a materialised view
 VIEW_SINCE="1.16.0"
+# a BOOLEAN column a fixture makes from this release on keeps a missing value as NULL
+NULL_BOOLEAN_SINCE="1.17.0"
 # the whole compat resource folder stays small enough to keep in the repository
-MAX_KB=3072
+MAX_KB=4096
 
 repo="$(cd "$(dirname "$0")/../.." && pwd)"
 scratch="${CDB_COMPAT_SCRATCH:-$repo/build/compat-fixtures}"
@@ -63,6 +65,10 @@ make_one() {
     fi
     if at_least "$ver" "$VIEW_SINCE" && /usr/bin/grep -qx 'view=none' "$work/EXPECTED"; then
         echo "cdb $ver refused a materialized view, which exists since $VIEW_SINCE" >&2
+        exit 1
+    fi
+    if at_least "$ver" "$NULL_BOOLEAN_SINCE" && ! /usr/bin/grep -qx 'col=b:BOOLEAN:nullable' "$work/root/compat/_meta"; then
+        echo "cdb $ver made a BOOLEAN column without NULL, which it has since $NULL_BOOLEAN_SINCE" >&2
         exit 1
     fi
     rm -rf "${resources:?}/$ver"

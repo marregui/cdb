@@ -36,7 +36,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 /// update of one column on the last day, a dropped column), reopens it and reads it again. The roots from
 /// 1.12.0 on hold UUID, array and generated columns, those from 1.14.0 on a BINARY one too. From 1.15.0 on every day
 /// but the Parquet one is compressed, the updated day included. From 1.16.0 on a materialised view reads the table: one
-/// of its days is stored and its rows detached, one stored, one left to compute.
+/// of its days is stored and its rows detached, one stored, one left to compute. From 1.17.0 on the BOOLEAN column
+/// holds NULL.
 class CompatTest {
 
     private static final String TABLE = "compat";
@@ -78,27 +79,31 @@ class CompatTest {
         }
     }
 
-    /// The release's BOOLEAN column still keeps false for a missing value, inserted or updated, and its other answers
-    /// stand, also after a BOOLEAN that can be NULL joins it and moves the table to that column's format.
+    /// The release's BOOLEAN column still keeps what it kept for a missing value, inserted or updated: false, or NULL
+    /// when the release made it to hold one. Its other answers stand, also after a BOOLEAN that can be NULL joins it
+    /// and moves the table to that column's format.
     @ParameterizedTest(name = "cdb {0}")
     @MethodSource("releases")
-    void aBooleanOfAnEarlierReleaseKeepsFalse(final String release, @TempDir final Path scratch)
+    void aBooleanKeepsTheMissingValueOfItsRelease(final String release, @TempDir final Path scratch)
             throws IOException, URISyntaxException {
         final Path fixture = compatFolder().resolve(release);
         final Expected expected = Expected.read(fixture.resolve("EXPECTED"));
         final Path root = scratch.resolve("root");
         copy(fixture.resolve("root"), root);
         final String lastDay = expected.days().getLast();
+        final Path meta = root.resolve(TABLE).resolve("_meta");
+        final boolean nullable = Files.readString(meta).contains("\ncol=b:BOOLEAN:nullable\n");
         try (final Cdb cdb = Cdb.open(root)) {
             cdb.run(insert(expected, NEW_DAY, 0).replace("true", "NULL"));
             cdb.run("UPDATE " + TABLE + " SET b = NULL WHERE ts >= '" + lastDay + "T00:00:00.000000Z'");
-            assertOldBoolean(release, cdb, expected, lastDay);
+            assertBoolean(release, cdb, expected, lastDay, nullable);
             cdb.run("ALTER TABLE " + TABLE + " ADD COLUMN fresh BOOLEAN");
         }
-        assertThat(Files.readString(root.resolve(TABLE).resolve("_meta"))).startsWith("format=11\n")
-                .contains("\ncol=b:BOOLEAN\n", "\ncol=fresh:BOOLEAN:nullable\n");
+        assertThat(Files.readString(meta)).startsWith("format=11\n")
+                .contains(nullable ? "\ncol=b:BOOLEAN:nullable\n" : "\ncol=b:BOOLEAN\n",
+                        "\ncol=fresh:BOOLEAN:nullable\n");
         try (final Cdb cdb = Cdb.open(root)) {
-            assertOldBoolean(release, cdb, expected, lastDay);
+            assertBoolean(release, cdb, expected, lastDay, nullable);
             assertThat(cdb.run("SELECT fresh FROM " + TABLE + " WHERE fresh IS NOT NULL").rowCount()).isZero();
         }
     }
@@ -164,8 +169,9 @@ class CompatTest {
         return lines;
     }
 
-    private static void assertOldBoolean(final String release, final Cdb cdb, final Expected expected,
-            final String lastDay) {
+    private static void assertBoolean(final String release, final Cdb cdb, final Expected expected,
+            final String lastDay, final boolean nullable) {
+        final String missing = nullable ? "null" : "false";
         for (final String day : expected.days()) {
             if (day.equals(expected.parquet())) {
                 continue;
@@ -177,14 +183,20 @@ class CompatTest {
                 continue;
             }
             for (int row = 0; row < rows.rowCount(); row++) {
-                assertThat(cell(rows, row, b)).as("cdb %s: b updated to NULL", release).isEqualTo("false");
+                assertThat(cell(rows, row, b)).as("cdb %s: b updated to NULL", release).isEqualTo(missing);
             }
         }
         final CdbResult inserted = dayRows(cdb, NEW_DAY);
         assertThat(inserted.rowCount()).isOne();
         assertThat(cell(inserted, 0, index(inserted, "b"))).as("cdb %s: b inserted as NULL", release)
-                .isEqualTo("false");
-        assertThat(cdb.run("SELECT b FROM " + TABLE + " WHERE b IS NULL").rowCount()).isZero();
+                .isEqualTo(missing);
+        final int nulls = cdb.run("SELECT b FROM " + TABLE + " WHERE b IS NULL").rowCount();
+        if (nullable) {
+            // a NULL on a day the test does not write to is the release's own
+            assertThat(nulls).as("cdb %s: NULLs of b", release).isGreaterThan(expected.rows(lastDay) + 1);
+        } else {
+            assertThat(nulls).as("cdb %s: NULLs of b", release).isZero();
+        }
     }
 
     private static void check(final String release, final Expected expected, final Path root) {

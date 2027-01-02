@@ -80,7 +80,8 @@ String row(int n, boolean json, boolean schema, boolean rich, boolean binary) {
     sb.append(", 's").append(n % 4).append('\'');
     sb.append(", ").append(n % 11 == 0 ? "NULL" : Double.toString(n * 1.25));
     sb.append(", ").append(n * 1000L + 7L);
-    sb.append(", ").append(n % 3 == 0);
+    // a release before 1.17.0 stores false for the missing one
+    sb.append(", ").append(n % 13 == 6 ? "NULL" : Boolean.toString(n % 3 == 0));
     sb.append(", ").append(n % 7 == 0 ? "NULL" : "'v-" + n + "'");
     if (json && rich && n % 10 == 9) {
         // no member for the generated column, which is then NULL

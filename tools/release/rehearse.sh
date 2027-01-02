@@ -4,7 +4,7 @@
 #   1. a hard restart: the server is killed while a client writes, and every answered row is there after a restart
 #   2. a lost reply: the client leaves without reading the answer and sends the row again; with dedup keys it is stored once
 #   3. an upgrade: the previous release is killed with commits in its log, and the candidate opens them
-#   4. the way back: the previous release refuses a day cut by a late row, and a new BOOLEAN column; after the steps of
+#   4. the way back: 1.16.0 refuses a day cut by a late row, and a new BOOLEAN column; after the steps of
 #      docs/upgrading.md it says it is ready and has every row, and the candidate then opens what it wrote
 #   5. a restore: a backup taken while serving comes back with exactly the rows it held
 #   6. a full disk: a write is refused, reads go on, a killed server starts again, and writes resume once space is free
@@ -16,7 +16,9 @@ set -euo pipefail
 set -m
 
 # the latest release: what a user upgrades from
-previous_version=1.16.0
+previous_version=1.17.0
+# the last release that refuses a day in parts and a BOOLEAN with NULL: the way back goes to it
+older_version=1.16.0
 keep=
 if [[ "${1:-}" == --keep ]]; then
     keep=yes
@@ -67,6 +69,8 @@ candidate_jar="$work/candidate.jar"
 cp -- "$1" "$candidate_jar"
 previous_jar="$work/previous/cdb-$previous_version.jar"
 download_release "$previous_version" "$work/previous"
+older_jar="$work/older/cdb-$older_version.jar"
+download_release "$older_version" "$work/older"
 
 # A data folder $1 holds the store in db and the secrets in auth, for the jar as for the image.
 start() {
@@ -245,27 +249,27 @@ days_in_parts() {
     sed -n 's/^@part=\([0-9-]*\).*/\1/p' "$1/db/readings/_txn" | sort -u
 }
 
-# Starts the previous release on folder $1, which it must refuse with text $2 of docs/upgrading.md: it ends by itself
+# Starts the older release on folder $1, which it must refuse with text $2 of docs/upgrading.md: it ends by itself
 # with the text in its log, or answers a query of the table with it.
 expect_refusal() {
     local answer=
     if start_server "$1/db" --auth-dir "$1/auth" 2>/dev/null; then
         if answer="$(sql 'SELECT count() FROM readings' 2>/dev/null)"; then
-            echo "$previous_version reads the folder before the steps of docs/upgrading.md." >&2
+            echo "$older_version reads the folder before the steps of docs/upgrading.md." >&2
             return 1
         fi
         stop
     elif kill -0 "$server_pid" 2>/dev/null; then
         # it neither serves nor ends, which says nothing about the folder
         kill_server
-        echo "$previous_version ran out of time to start on $1." >&2
+        echo "$older_version ran out of time to start on $1." >&2
         return 1
     else
         wait "$server_pid" || :
         server_pid=
     fi
     if [[ "$answer$(<"$server_root.log")" != *"$2"* ]]; then
-        echo "$previous_version failed on $1 otherwise than docs/upgrading.md says: no '$2' in its log and answer." >&2
+        echo "$older_version failed on $1 otherwise than docs/upgrading.md says: no '$2' in its log and answer." >&2
         echo "Its answer: $answer" >&2
         return 1
     fi
@@ -284,7 +288,7 @@ way_back() {
         values="'late'"
         refusal='cannot use table, startup recovery failed [table=readings'
         kind=jar
-        use_jar "$previous_jar"
+        use_jar "$older_jar"
         start "$folder"
         run '{"ddl":"OK"}' 'CREATE TABLE readings (ts TIMESTAMP, n LONG, note VARCHAR) TIMESTAMP(ts) PARTITION BY DAY'
         # a late row cuts a day of more than 65,536 rows
@@ -305,9 +309,9 @@ way_back() {
         stop
         [[ -n "$(days_in_parts "$folder")" ]] || { echo "The late row cut no day." >&2; return 1; }
 
-        # without the steps the previous release refuses the table, or does not start
+        # without the steps the older release refuses the table, or does not start
         kind=jar
-        use_jar "$previous_jar"
+        use_jar "$older_jar"
         expect_refusal "$folder" "$refusal"
 
         # docs/upgrading.md, "Go back to an older release": steps 2, 5 and 6
@@ -324,7 +328,7 @@ way_back() {
         done
         stop
         kind=jar
-        use_jar "$previous_jar"
+        use_jar "$older_jar"
         start "$folder"
         # a server that cannot use a table answers 200 too, with another body
         expect_json '{"status":"ready"}' "$(curl --silent --show-error --fail --noproxy '*' --max-time 10 \
@@ -333,13 +337,13 @@ way_back() {
         run '{"dml":"OK","updated":1}' "INSERT INTO readings VALUES (1, 70001, 'after')"
         stop
 
-        # and forward again: the candidate has the old rows and the one the previous release wrote
+        # and forward again: the candidate has the old rows and the one the older release wrote
         kind="$candidate"
         use_jar "$candidate_jar"
         start "$folder"
         rows "[[\"after\",1,1,70001,70001,1],$before,$late]" "$every_row"
         stop
-        echo "$kind: way back to $previous_version and forward again passed ($change). 70002 rows kept, in days:" \
+        echo "$kind: way back to $older_version and forward again passed ($change). 70002 rows kept, in days:" \
             "${days//$'\n'/ }."
     done
 }

@@ -112,7 +112,7 @@ the jar it is about to publish. Run it as `tools/release/rehearse.sh build/libs/
 | The server is killed while a client writes | after a restart every answered row is there |
 | The client leaves without reading the answer and sends the row again | a table with dedup keys holds it once |
 | The previous release is killed with commits in its log | the candidate opens them and keeps every row |
-| A late row has cut a day, or a `BOOLEAN` column is new | after the steps of [Upgrading cdb §4](upgrading.md#4-go-back-to-an-older-release) the previous release opens the folder, ready and with every row, and the candidate then opens what it wrote |
+| A late row has cut a day, or a `BOOLEAN` column is new | after the steps of [Upgrading cdb §4](upgrading.md#4-go-back-to-an-older-release) 1.16.0 opens the folder, ready and with every row, and the candidate then opens what it wrote |
 | The data is lost and a backup is restored | exactly the backup's rows come back |
 | The disk fills up | the write is refused, reads go on, a killed server starts again, and writes resume when space is free |
 

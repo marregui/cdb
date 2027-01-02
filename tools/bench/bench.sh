@@ -4,7 +4,7 @@
 # Needs Java 25, Python 3.13 or later, curl and Docker, on Linux x86-64 or macOS arm64. Downloads go to bench-work/versions; BENCH_CDB_JAR runs another cdb.
 set -euo pipefail
 
-cdb=1.16.0
+cdb=1.17.0
 questdb=10.4.0
 duckdb=2.0.1
 influxdb=3.12.4
@@ -24,7 +24,7 @@ fetch() { # url, sha-256
 }
 
 fetch "https://github.com/marregui/cdb/releases/download/v$cdb/cdb-$cdb.jar" \
-  39b28e194a9bedd496c6a27785c1e6047417bd2e8e926a3f6d7cb056fbbcd72b
+  6aaf6830bb22b5463e4305a4b03197eb64d701b77f5ccada2deea6d05a8f534b
 if [[ "$(uname -sm)" == "Linux x86_64" ]]; then
   distribution="questdb-$questdb-rt-linux-x86-64"
   sum=4bc7d3a7f924c205da2c9d08ea3a613569afbc25cebe886d9da403157d64a6a3
