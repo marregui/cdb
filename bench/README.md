@@ -9,7 +9,7 @@ seen in that package. It is for whoever changes one. cdb as a whole is measured 
 | | Counts | Times |
 |---|---|---|
 | What | writes of a file, forces, bytes of heap | nanoseconds per row or per block |
-| Same on every machine | yes | no |
+| Same on every machine | yes, but for the heap that the JDK takes to open a file, which the system decides | no |
 | Held by | a test, `*CountsTest`, in every `./gradlew build` | `tools/perf/perf.py`, which runs two builds of the engine in turn and judges the ratio |
 | When it is worse | the build fails | the run of [`perf.yml`](../.github/workflows/perf.yml) warns |
 

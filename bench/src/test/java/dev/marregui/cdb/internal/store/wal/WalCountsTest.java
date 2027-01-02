@@ -18,8 +18,8 @@ import dev.marregui.cdb.internal.store.files.StoreFiles;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-/// What the log and its row blocks do under the loads of the benchmarks, in numbers that no machine changes: writes of
-/// the file, forces, and bytes of heap.
+/// What the log and its row blocks do under the loads of the benchmarks, in numbers that the speed of a machine does
+/// not change: writes of the file, forces, and bytes of heap.
 class WalCountsTest {
 
     private static final ThreadMXBean THREADS = (ThreadMXBean) ManagementFactory.getThreadMXBean();
@@ -62,9 +62,9 @@ class WalCountsTest {
     }
 
     /// A commit takes heap for its record and a fixed rest: one object of 16 bytes more per row would pass the limit of
-    /// the large commit.
+    /// the large commit. The rest is mostly the JDK's, for opening the file: 840 bytes on macOS, 1,059 on Linux.
     @ParameterizedTest
-    @CsvSource({"1, 1000", "1000, 62000"})
+    @CsvSource({"1, 1300", "1000, 62000"})
     void aCommitTakesHeapForItsRecordAlone(final int commitRows, final long limitBytes, @TempDir final Path dir)
             throws IOException {
         final Wal wal = Wal.open(dir);
