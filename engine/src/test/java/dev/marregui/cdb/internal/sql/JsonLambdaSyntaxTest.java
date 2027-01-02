@@ -1,6 +1,10 @@
 package dev.marregui.cdb.internal.sql;
 
 import java.nio.file.Path;
+import java.time.Duration;
+import java.util.List;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -13,6 +17,7 @@ import dev.marregui.cdb.Cdb;
 import dev.marregui.cdb.CdbResult;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 
 /// The forms a JSON lambda may be written in, each by the elements it keeps.
 class JsonLambdaSyntaxTest {
@@ -52,6 +57,8 @@ class JsonLambdaSyntaxTest {
             [0.25,0.75] | x => x > .5 | [0.75]
             [0.25,0.75] | x => x > 1. | []
             [1,2,3] | x => x = 01 | [1]
+            [{"a":[1],"order":[2]}] | x => json_any(x.a, y => y = 1) and x?.["order"][0] = 2 | [{"a":[1],"order":[2]}]
+            [{"a":[1],"order":[2]}] | x => json_any(x.a, y => y = 1) and x.order[0] = 2 | [{"a":[1],"order":[2]}]
             """)
     void eachSpellingKeepsItsElements(final String array, final String lambda, final String kept) {
         assertThat(filter(array, lambda)).isEqualTo(kept);
@@ -86,6 +93,31 @@ class JsonLambdaSyntaxTest {
 
         assertThat(result.getText(0, 0)).isEqualTo("[1]");
         assertThat(result.getText(1, 0)).isEqualTo("[]");
+    }
+
+    /// A lambda may name as many columns as its text holds, each found at once among those before it: the
+    /// time grows with their number, not with its square. On an Apple M2 Max a search through a list took 5.6 s for
+    /// 40,000, and would take four times that for the 80,000 here.
+    @Test
+    void manyColumnsAreFoundAtOnce() {
+        final String tests = IntStream.range(0, 80_000).mapToObj(i -> "x = c" + i).collect(Collectors.joining(" or "));
+        final Ast.Query query = assertTimeoutPreemptively(Duration.ofSeconds(4),
+                () -> (Ast.Query) Parser.parse("SELECT json_any(d, x => " + tests + " or x = C0 or x = c0)"));
+
+        final Ast.Call call = (Ast.Call) ((Ast.Select) query.body()).items().getFirst().expr();
+        // the array and the lambda, then each column once; the case of letters tells columns apart here
+        assertThat(call.args()).hasSize(2 + 80_001);
+    }
+
+    /// Names that differ only in where they are quoted and parted stay different columns.
+    @Test
+    void namesOfSeveralPartsStayApart() {
+        final Ast.Query query = (Ast.Query) Parser.parse(
+                "SELECT json_any(d, x => x = a.b or x = \"a.b\" or x = \"a\".\"b\" or x = \"a\"\".b\" or x = a.\"b\")");
+
+        final Ast.Call call = (Ast.Call) ((Ast.Select) query.body()).items().getFirst().expr();
+        assertThat(call.args().subList(2, call.args().size())).extracting(arg -> ((Ast.Ident) arg).parts())
+                .containsExactly(List.of("a", "b"), List.of("a.b"), List.of("a\".b"));
     }
 
     private static String filter(final String array, final String lambda) {
