@@ -87,7 +87,7 @@ logs.
 | resident memory, data folder | the server passes its budget |
 | kill | the server does not come back. Not proven when the backup outlasted the run: the kill then met no client |
 | drift | one kind of write or report takes more than twice as long in the last quarter of the run as in the second, by its median, and more than `--drift-floor-ms`. The backup, the late rows and the kill fall between the two; when the backup ran into the last quarter, drift is not proven. In a run of more than 80 minutes the last quarter is the last 20 minutes. Refused documents and late rows are not compared |
-| reads refused | more than 10 reports, and more than 2% of them, fail with `cannot read table, its logged commits are not applied`; or no report was asked. Not proven when the backup ran into the last quarter: the disk was then too slow for both |
+| reads refused | more than 10 reports, and more than 2% of them, fail with `cannot read table, its logged commits are not applied yet`; or no report was asked. Not proven when the backup ran into the last quarter: the disk was then too slow for both |
 | errors | any request fails that the run did not provoke, a report answers no rows, a table is suspended, or a log, of any of the servers or of the restore, holds a severe error or a thread that ended by an exception |
 
 A disk that cannot keep up makes cdb refuse reads until the writes answered before them are applied. The soak counts
@@ -166,12 +166,12 @@ Start from your own rates and scale one figure at a time.
 - **Reports.** A report costs what it reads. The heavy report reads two days, 1.2 million rows, in 18 ms on three
   threads and the caller's. A `WHERE` on the time column keeps a dashboard's reports to the partitions they need
   ([cdb §5.4](cdb.md#54-what-a-query-touches)).
-- **A disk that cannot keep up.** A read waits for the writes answered before it to be applied, and fails with
-  `cannot read table, its logged commits are not applied [...]` once cdb has written nothing for 10 s. Before 1.17.0 it
+- **A disk that cannot keep up.** A read waits for the writes answered before it to be applied, and fails with `cannot
+  read table, its logged commits are not applied yet [...]` once cdb has written nothing for 10 s. Before 1.17.0 it
   failed after 10 s in any case, and runs of two minutes on the same laptop, while other programs kept its disk busy,
-  met this: the backup took 22 to 47 s instead of 3 s, and between two and eight of 484 reports failed, 1.7% at most.
-  No row was lost. The soak lets 10 such reports pass, or 2% where that is more
-  ([§3](#3-what-must-hold)). If your run meets it, give cdb a disk that is not shared; a dashboard can also ask again.
+  met this: the backup took 22 to 47 s instead of 3 s, and between two and eight of 484 reports failed, 1.7% at most. No
+  row was lost. The soak lets 10 such reports pass, or 2% where that is more ([§3](#3-what-must-hold)). If your run
+  meets it, give cdb a disk that is not shared; a dashboard can also ask again.
 - **A restart.** The server is back in under a second, as it has little to replay: writes wait about a second to be
   applied. Clients must send again what was not answered; with a dedup key that is safe
   ([cdb §7.3](cdb.md#73-replace-a-row-instead-of-adding-one)).

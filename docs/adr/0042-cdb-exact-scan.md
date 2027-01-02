@@ -46,6 +46,10 @@ What else was considered:
 | Summing a column from the mapped file, without a copy | It concerns a query without a condition, and is a change of its own. It would save at most a third of a sum over a month |
 | A count that writes no row numbers | It saves 30 % of the loop, for one kind of query |
 
+The last two were done afterwards, on 2027-01-02: a `sum` or `avg` of a `DOUBLE` column without a condition adds the
+column up where the file is mapped, and a `count()` with two number conditions writes no row numbers while both keep
+many rows ([exec](../packages/exec.md)).
+
 ## 3. Consequences
 
 - A mistake in the scan's loops is now a wrong answer. Before, the filter hid a row kept by mistake. The tests compare

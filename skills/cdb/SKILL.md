@@ -219,10 +219,11 @@ GROUP BY a.ts ORDER BY a.ts;
 2026-06-01T11:00:00.000000Z | 7
 ```
 
-**A join on a key and a span of time** compares every pair of rows with the same key, so against a large table it can take a
-minute, the most a query may run. Fold the large table first, `SELECT ts, room, max(temp) AS top FROM rooms SAMPLE BY 1m`,
-when the span's ends are whole minutes or need not be exact. Otherwise put the large table on the left of a plain `JOIN`,
-filter it on `ts`, and add the rows without a match with a `LEFT JOIN` afterwards.
+**A join on a key and a span of time** is fast when the right table's own time column stands alone in the condition, as
+in `ON b.room = a.room AND b.ts <= a.ts AND b.ts > dateadd('m', -10, a.ts)`: cdb finds the span by binary search, in a
+`JOIN` and in a `LEFT JOIN`. With that column inside a function, as in `dateadd('m', 10, b.ts) > a.ts`, or with a view
+or a grouped subquery on the right, it compares every pair of rows with the same key. Against a large table that can
+take a minute, the most a query may run. A cdb before 1.17 always compares every pair.
 
 ## 6. JSON
 
@@ -278,7 +279,9 @@ yourself first, and add `?create=false` to be told when it is missing. Send hund
   column added later can make the view `invalid`.
 - `SELECT * FROM materialized_views()` lists the views with their state. `DROP MATERIALIZED VIEW rooms_hourly` removes one,
   and a table that a view reads cannot be dropped before it.
-- An older cdb cannot open a data folder that holds a view.
+- A cdb before 1.16 cannot open a data folder that holds a view. 1.16 cannot open one with a `BOOLEAN` column made by
+  1.17, nor one with some of the views made by 1.17, and it cannot use a table in which a late row cut a day. [Upgrading
+  cdb](https://github.com/marregui/cdb/blob/main/docs/upgrading.md) has the way back.
 
 ## 8. Rows out
 
@@ -294,7 +297,7 @@ HTTP takes `Authorization: Bearer <secret>`. The folder of `--auth-dir` holds `s
 (queries only): use the second when you only read. Never print either one.
 
 ```sh
-java --enable-native-access=ALL-UNNAMED -cp cdb-1.16.0.jar dev.marregui.cdb.CdbServe ~/data/lab 9000 --pg-port 8812 --auth-dir ~/data/lab-secrets
+java --enable-native-access=ALL-UNNAMED -cp cdb-1.17.0.jar dev.marregui.cdb.CdbServe ~/data/lab 9000 --pg-port 8812 --auth-dir ~/data/lab-secrets
 ```
 
 Look around with `SHOW TABLES`, `SHOW COLUMNS FROM rooms`, `SHOW CREATE TABLE rooms`, `SHOW PARTITIONS FROM rooms` and `EXPLAIN`.

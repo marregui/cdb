@@ -39,8 +39,9 @@ The whole folder of a table is drawn in [cdb internals, section 1](../modules/cd
 3. `forceReplacement` forces the folder, so the rename itself lasts.
 
 Step 3 is special. When it fails, the new text is already visible, but a power cut may bring the old one back. The
-method logs a warning and *returns* the exception instead of throwing it, and `null` means durable. A caller has to look
-at the answer. `Checkpoint` calls the two halves apart, because it must note between them that the rename has happened.
+method logs a warning and *returns* `Published.NotForced` with the exception instead of throwing it; `Published.DURABLE`
+means durable. A caller has to look at the answer. `Checkpoint` calls the two halves apart, because it must note between
+them that the rename has happened.
 
 ### 2.2 Two texts that describe a table
 
@@ -169,7 +170,8 @@ interrupt before and put it back after.
 - Every change to the data root goes through `StoreFiles`. A change made past it is one no power-cut test sees.
 - A copy is forced before it is moved over a name. The other way round, a power cut could leave the name on an empty
   file.
-- The answer of `replaceText` and `forceReplacement` is looked at. `null` is the only one that means durable.
+- The answer of `replaceText` and `forceReplacement` is looked at. `Published.DURABLE` is the only one that means
+  durable. A caller that can do nothing about the other calls `orThrow`.
 - A column file is cut only before anything maps it.
 - A new `@` line in `_txn` that is not a partition's holds no tab, and a new kind of column gets a new format number. An
   older engine must refuse what it does not know.
@@ -183,6 +185,7 @@ interrupt before and put it back after.
 | `StoreFiles` | Every operation that changes, maps or locks a file of the data root. Static methods, no state but the test's recorder. |
 | `StoreFiles.Recorder` | What a test implements to see each change, or to fail one. |
 | `StoreFiles.ForceFailed` | Says that `writeTellingForce` failed from the force on, not before it: the bytes may be on the device. |
+| `Published` | What a file moved into its place came to: `DURABLE`, or `NotForced` with the cause. `orThrow` throws that cause. |
 | `TableFiles` | The text of `_meta`, `_meta.prev` and `_txn`, the names of folders, the width of each type. Does no I/O. |
 | `ViewFiles` | The text of `_view`: what a materialised view has yet to compute. Reads and replaces that file, and sets and removes `_view.missed`, through `StoreFiles`. |
 | `ExternalFiles` | The files folder of `--files-dir`: finds the files a path names and refuses paths that leave it. |

@@ -125,10 +125,10 @@ write over it. The lender calls `Page.relend`, which empties the page and hands 
 million rows can so run in one page.
 
 A kept loan is a nasty bug: the answer is wrong, and only sometimes. Two things guard against it. `CdbArchitectureTest`
-names the operators that may call `borrow`, eleven classes of `internal.exec`. And when Java runs with assertions (`-ea`),
-as in the tests, `relend` does not reuse the page. It fills it with *poison* and hands out a fresh one. A number, a time
-or a SYMBOL gets a value no real page gives; a BOOLEAN becomes true, a text, an array or a `BINARY` empty. An operator
-that kept the page then reads wrong values every time, not only sometimes.
+names the operators that may call `borrow`, twelve classes of `internal.exec`. And when Java runs with assertions
+(`-ea`), as in the tests, `relend` does not reuse the page. It fills it with *poison* and hands out a fresh one. A
+number, a time or a SYMBOL gets a value no real page gives; a BOOLEAN becomes true, a text, an array or a `BINARY`
+empty. An operator that kept the page then reads wrong values every time, not only sometimes.
 
 A page that an operator does keep goes through `trimmed()`: when more than half of its memory is room for rows it does
 not have, a copy without the spare room takes its place.

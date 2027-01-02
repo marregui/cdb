@@ -662,7 +662,7 @@ ts                    city    temp  change
 | `lag(x)`, `lag(x, n)`, `lag(x, n, default)` | `x` of the row `n` places before; `n` is 1 unless given |
 | `lead(x)`, `lead(x, n)`, `lead(x, n, default)` | `x` of the row `n` places after; `x` and the default take one type: beside a default of 1.5 a `LONG` answers as a `DOUBLE` |
 | `first_value(x)`, `last_value(x)` | `x` of the window's first row, or of its last; with `ORDER BY` the last so far, of rows that tie the last of them |
-| `sum`, `avg`, `count`, `min`, `max`, `first`, `last` | the aggregate over the window |
+| `sum`, `avg`, `count`, `min`, `max`, `first`, `last` | the aggregate over the window; `sum` is always a `DOUBLE` here, exact for whole numbers up to 2^53 |
 
 With `ORDER BY`, an aggregate runs along the window. `sum(rain) OVER (PARTITION BY city ORDER BY ts)` gives Oslo
 2.0, 7.0, 8.0, 8.0, 11.0: the rain so far. Rows with the same `ts` are added together and get the same total; add a
@@ -732,10 +732,10 @@ The bucket from midnight to 06:00 on 2026-06-02 has no reading. `FILL` says what
 | `FILL(LINEAR)` | a straight line between its neighbours | 16.75 |
 | `FILL(0)` | the constant you give | 0.0 |
 
-`FILL` fills between the first and the last bucket that hold data, never outside them. In a query with
-keys, `FILL(LINEAR)` continues a key's line before its first value and after its last. Give one value per
-distinct aggregate call to fill each differently, in the order the calls first appear in `SELECT`, `HAVING` and
-`ORDER BY`. This includes calls used only by `HAVING` or `ORDER BY`.
+`FILL` fills between the first and the last bucket that hold data, never outside them. In a query with keys,
+`FILL(LINEAR)` continues a key's line before its first value and after its last; a key with a single value has no line,
+and its other buckets stay `NULL`. Give one value per distinct aggregate call to fill each differently, in the order the
+calls first appear in `SELECT`, `HAVING` and `ORDER BY`. This includes calls used only by `HAVING` or `ORDER BY`.
 
 For an aggregate that answers a timestamp, such as `max(ts)`, a constant counts the aggregate's unit since 1970:
 microseconds, or nanoseconds for `TIMESTAMP_NS`. A fraction is truncated toward zero, so `FILL(1.5)` gives 1, as it
@@ -922,9 +922,8 @@ motor-9  [0.25,null,0.75]     1
 
 A bracket after an expression reads an element. A bracket where a value starts is a [JSON array](json.md#11-sql).
 
-Arrays of different lengths fail the statement for any row it reads, also when another condition of the `WHERE` or a
-`CASE` would leave that row out, as cdb works out every part of an expression for all rows. Leave such rows out in a
-subquery first:
+Arrays of different lengths fail the statement for any row that needs the value. Test the lengths first, in the `WHERE`,
+to the left in an `AND`, or in a `CASE`: the rows left out do not fail. A subquery can leave them out too:
 
 ```sql
 SELECT dot_product(a, b) p

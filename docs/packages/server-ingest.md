@@ -5,8 +5,8 @@
 **In one paragraph.** This package turns the body of an HTTP write into rows of tables. A parser reads the bytes,
 `IlpParser` for line protocol and `JsonLines` for JSON lines, and writes the rows into a `CommitQueue.Body` in memory.
 `CommitQueue` then commits the rows of many requests together, one commit at a time for each table. `CdbServer` in
-[`server`](server.md) is its only caller. It calls `Store` and the `CdbAppender` of the engine, and reads timestamps
-with `TimestampTexts` of [`server.wire`](server-wire.md).
+[`server`](server.md) is its only caller. It calls `IngestRows` of `internal.entry` and the `CdbAppender` of the engine,
+and reads timestamps with `TimestampTexts` of [`server.wire`](server-wire.md).
 
 ## 1. What it does
 
@@ -71,8 +71,8 @@ timestamp member and the unit of a numeric one.
 - Each member becomes a column: a string text, a whole number `LONG`, another number `DOUBLE`, `true` a `BOOLEAN`. A
   nested object becomes its text, and `null` leaves the value out.
 - An array becomes its text too, handed over as `jsonArrayColumn`, since only the table knows whether that column holds
-  `DOUBLE[]`, `LONG[]` or JSON. `Store.ingestJsonArray` decides at the commit.
-- A text of either door goes to the table through `Store.ingestText` at the commit, for the same reason: a `BINARY`
+  `DOUBLE[]`, `LONG[]` or JSON. `IngestRows.jsonArray` decides at the commit.
+- A text of either door goes to the table through `IngestRows.text` at the commit, for the same reason: a `BINARY`
   column reads it as base64, any other column takes it as it is.
 - A line that is not valid UTF-8 or not a JSON object, and a member that appears twice, are refused.
 - With a document column, the whole line goes into that `JSON` column, and only the timestamp is read out of it.
@@ -91,7 +91,7 @@ mostly look alike.
 
 `Body` is an `IngestTimestampSink`, a `CdbAppender` that also takes the time in both units, whether the client gave it,
 and JSON arrays. Only at the replay is it known whether the table counts in micro- or nanoseconds, so the batch keeps
-both and `Store.appendIngestRow` picks one. `Precision` does the conversion from the client's unit, and says when a time
+both and `IngestRows.append` picks one. `Precision` does the conversion from the client's unit, and says when a time
 does not fit.
 
 ### 2.5 The commit
@@ -168,7 +168,7 @@ Two tables have two queues and commit at the same time. The class starts no thre
 |---|---|---|
 | accept another kind of field in line protocol | `IlpParser.field` | `IlpParserTest`, `IlpChunkTest`, `IlpBytesTest` |
 | make numbers faster | the number methods of `IlpParser` | `IlpNumberTest`: the JDK's bits on random numbers |
-| map a JSON value to another type | `JsonLines`, and `Store.ingestJsonArray` for arrays | `HttpQueryIngestTest`, and `ArrayTest` for arrays |
+| map a JSON value to another type | `JsonLines`, and `Store.ingestJsonArray` behind `IngestRows.jsonArray` for arrays | `HttpQueryIngestTest`, and `ArrayTest` for arrays |
 | change the size of a group or a wait | the constants of `CommitQueue` | `CommitQueueTest` for how a group forms; no test names the two numbers |
 | change what a refused row does to its group | `CommitQueue.Table.replayAll` | `WriteAtomicityTest`, `CommitQueueTest` |
 | change the wait for durable rows | `CommitQueue.write`, `Durability` in it | `DurableWriteTest` |

@@ -212,7 +212,7 @@ before the signature check in `Binder.function`. Its `timestampArg` helper suppl
 `datediff` also converts its other timestamp argument in the binder. Add the function to the appropriate
 evaluation-safety list in `FunctionsCannotFailTest`.
 
-The scan avoids work in five ways:
+The scan avoids work in six ways:
 
 | Trick | What happens |
 |---|---|
@@ -330,11 +330,13 @@ bound, in time order, no timestamp in two. A query reads them as it reads partit
 of them; `PartitionReader.partsEnd` finds where a partition ends for the statements that take it whole.
 `DefaultWriter.PartsWrite` gives each new row to the last part that starts at or before it. Rows in the gap after a part
 that takes no more go to the part after it while that one is short, so a gap filled newest first does not leave a part
-per commit. A late row cuts its part: older rows stay, as a `Version` of the same folder with fewer rows, and nothing
-is appended to that folder again (`TableState.torn`). In the last part the cut lies up to twice as far from the end as
-the late row, and a part of which fewer than 32,768 rows would stay is written anew whole. The rest is written in pieces of 65,536 rows, or a 64th of
-the partition. The last part, the tail, is written anew by each batch with late rows. When it holds twice the rows
-`LateTail` keeps, the oldest move to the end of the part before it. See [ADR 0038](../adr/0038-cdb-partition-parts.md).
+per commit. A late row cuts its part: older rows stay, as a `Version` of the same folder with fewer rows, and nothing is
+appended to that folder again (`TableState.torn`). A *piece* is 65,536 rows, or a 64th of the partition when that is
+more. The last part is cut where the late row falls or further from its end: at least 16,384 rows from it, and up to
+twice as far as the late rows reach. Another part is cut only when it is longer than two pieces. A part of which less
+than half a piece would stay is written anew whole, and so is a compressed one. The rest is written in pieces. The last
+part, the tail, is written anew by each batch with late rows. When it holds twice the rows `LateTail` keeps, the oldest
+move to the end of the part before it. See [ADR 0038](../adr/0038-cdb-partition-parts.md).
 
 **Changes to committed rows.** No path writes into a column file below the rows its version committed: appends go past
 the end, and anything else writes a new version folder. So a new version hard-links the files of every column it does

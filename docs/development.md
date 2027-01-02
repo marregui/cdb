@@ -25,7 +25,7 @@ of the engine and is in no release.
 |---|---|
 | `./gradlew build` | compiles with `-Xlint:all,-serial -Xdoclint:all/private,-missing -Werror`, runs Checkstyle, the tests and `testPageReuse`, and builds the jars |
 | `./gradlew test` | the test suite; `./gradlew :engine:test` runs one module's |
-| `./gradlew testPageReuse` | the tests of the cursors, joins, windows, sorts, limits and as-of joins with `Page`'s assertions off, so lent pages are refilled |
+| `./gradlew testPageReuse` | the tests of the cursors, joins, windows, sorts, limits, groups and as-of joins, and of others that read through lent pages, with `Page`'s assertions off, so lent pages are refilled |
 | `./gradlew check` | Checkstyle, `test` and `testPageReuse` |
 | `./gradlew coverageReport` | one coverage report of all modules, from what the last test runs left, in `build/reports/jacoco/coverageReport`; `tools/coverage/coverage.py` with its XML compares it with `config/coverage` |
 | `./gradlew shadowJar` | the runnable jar, `build/libs/cdb-<version>.jar`, with its runtime libraries bundled |
@@ -97,9 +97,11 @@ is its own tap, so users get the new version from `main` with their next `brew u
 
 Then add the release's data root to the compatibility fixtures: append the version to `RELEASES` in
 `tools/compat/make-fixtures.sh` and run `tools/compat/make-fixtures.sh <version>` (it needs `gh` signed in). It writes
-`engine/src/test/resources/compat/<version>/`, which `CompatTest` then opens on every run
-([Upgrading cdb §5](upgrading.md#5-how-the-promise-is-kept)). Set `previous_version` in `tools/release/rehearse.sh` to it
-too.
+`engine/src/test/resources/compat/<version>/`, which `CompatTest` then opens on every run ([Upgrading cdb
+§5](upgrading.md#5-how-the-promise-is-kept)). Set the version in these to it too: `previous_version` in
+`tools/release/rehearse.sh`, `version` in `tools/backup/smoke.sh`, `new_version` in `tools/backup/rollback.sh`, and
+`cdb` in `tools/bench/bench.sh`, with its checksum. The release's own commit has already moved the jar and image names
+in `README.md` and `skills/cdb/SKILL.md`, and the log line in `docs/upgrading.md`.
 
 [`tools/release/rehearse.sh`](../tools/release/rehearse.sh) puts the runnable jar, and an image when you name one,
 through what goes wrong in use. CI runs it on every change, and the release workflow runs it before it publishes, on
@@ -118,16 +120,16 @@ It needs Java 25, signed-in `gh`, `shasum`, `curl` and `jq`, and Docker for the 
 own, with `sudo` on Linux. A run works in a folder under `build/release-rehearsal` and removes it at its end, also after
 a failure; `--keep` leaves it there, with the servers' logs.
 
-Run [`tools/backup/smoke.sh`](../tools/backup/smoke.sh) to check backup and restore with the published v1.16.0 jar.
-It verifies the jar's checksum, takes a backup, writes another row, and restores the backup into a fresh root.
-The restored table must contain exactly the three rows from the backup, with their microsecond timestamps.
-The script needs Java 25, signed-in `gh`, `shasum`, `curl` and `jq`. It leaves each run under `build/backup-smoke`.
-To check a local runnable jar, pass `--nanoseconds <jar>`. This run keeps all nine timestamp digits, including
-two rows within the same microsecond. It uses the supplied jar directly and needs only Java 25, `curl` and `jq`.
+Run [`tools/backup/smoke.sh`](../tools/backup/smoke.sh) to check backup and restore with the latest release's jar. It
+verifies the jar's checksum, takes a backup, writes another row, and restores the backup into a fresh root. The restored
+table must contain exactly the three rows from the backup, with their microsecond timestamps. The script needs Java 25,
+signed-in `gh`, `shasum`, `curl` and `jq`. It leaves each run under `build/backup-smoke`. To check a local runnable jar,
+pass `--nanoseconds <jar>`. This run keeps all nine timestamp digits, including two rows within the same microsecond. It
+uses the supplied jar directly and needs only Java 25, `curl` and `jq`.
 
-Run [`tools/backup/rollback.sh`](../tools/backup/rollback.sh) to rehearse a rollback from v1.16.0 to v1.9.0, or give it
-a candidate jar. It upgrades a root of two related tables, checks that the old release refuses it, and restores the
-backup taken before the upgrade. It needs the same tools.
+Run [`tools/backup/rollback.sh`](../tools/backup/rollback.sh) to rehearse a rollback from the latest release to v1.9.0,
+or give it a candidate jar. It upgrades a root of two related tables, checks that the old release refuses it, and
+restores the backup taken before the upgrade. It needs the same tools.
 
 Run [`tools/soak/soak.sh`](../tools/soak/soak.sh) to put a jar under a mixed load for as long as you say, with a
 backup and a kill on the way. It needs only Java 25. [The soak](soak.md) says what runs and what must hold. Run it for
@@ -194,7 +196,7 @@ teaches the idea behind what it describes. [docs/README.md](README.md) is the en
 | Examples in order | The examples of a page that is read in order are run in that order on an empty server, and give the answers the page shows. So are those of the pages a reader meets before it: two pages of one path use different table names. |
 | Figures name their build | A time, a size or a count that was measured says on which release, or which build, and on what machine. |
 | Features name their release | The pages describe `main`. A feature that the latest release lacks says from which release on it works, and what an older one does with it. |
-| Where files sit | Every page but the root `README.md` sits in `docs/`, or beside the code it is about: `bench/README.md`, `tools/mutate/README.md`, the example's page, and a package's `CONTRACT.md`, which states for whoever rebuilds the package what its page teaches. The folders are `modules/` (the internals as a whole), `packages/` (one page per package), `images/`, `adr/` and `releases/`. |
+| Where files sit | Every page but the root `README.md` sits in `docs/`, or beside the code it is about: `bench/README.md`, `tools/mutate/README.md`, the example's page, the assistant's `skills/cdb/SKILL.md`, and a package's `CONTRACT.md`, which states for whoever rebuilds the package what its page teaches. The folders are `modules/` (the internals as a whole), `packages/` (one page per package), `images/`, `adr/` and `releases/`. |
 | Decisions | One record per decision in `adr/`, dated, with who decided. [adr/README.md](adr/README.md) is the index. Records 0001 to 0014 were written while cdb lived in comando and keep that context. |
 
 ### 5.1 Pictures
@@ -225,6 +227,7 @@ every overlap and every clipped text.
 | `upgrading-` | [Upgrading cdb](upgrading.md) |
 | `sql-` | [cdb SQL](cdb-sql.md) |
 | `types-` | [cdb's column types](types.md) |
+| `postgresql-` | [cdb and PostgreSQL](postgresql.md) |
 | `json-` | [JSON in cdb](json.md) |
 | `python-` | [cdb from Python](python.md) |
 | `mod-cdb-` | [cdb internals](modules/cdb.md) |
@@ -246,6 +249,7 @@ becomes a link.
 | moving to another release and back, what a start checks and logs, table formats and the releases that open them | [Upgrading cdb](upgrading.md) |
 | cdb's SQL: statements, grammar, casts, operators and functions | [cdb SQL](cdb-sql.md) |
 | the column types: what each holds, sizes, ranges, `NULL`, the largest value, other names | [cdb's column types](types.md) |
+| what a query answers as in PostgreSQL, and what differs for good | [cdb and PostgreSQL](postgresql.md) |
 | JSON examples, schema validation and changes, JSON path and array predicate behaviour | [JSON in cdb](json.md) |
 | the Python client: installing it, reading results, DataFrame tools, Arrow types, errors | [cdb from Python](python.md) |
 | cdb inside comando: folders, ports, secrets; the tables of a coding harness's events | [cdb inside comando](comando.md) |

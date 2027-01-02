@@ -44,8 +44,8 @@ last one.
 One character is harder than all others. In `tags[1]` a bracket reads one element of an array. In `doc = [1, 2]` it
 starts a piece of JSON, which should be one token. `SqlJson` knows the difference: it looks back in the text, and after
 a value `[` reads an element; elsewhere it starts JSON. Inside a lambda `[` always belongs to a path. To know where a
-lambda begins and ends, `SqlJson` is told about every symbol the lexer passes. The PostgreSQL port uses the same class
-when it looks for parameters like `$1` in a text, so both agree on what is JSON.
+lambda begins and ends, `SqlJson` is told about every symbol the lexer passes. The PostgreSQL port uses it too, through
+`JsonLiterals` of `internal.entry`, when it looks for parameters like `$1` in a text, so both agree on what is JSON.
 
 ### 2.2 Tokens to a tree
 
@@ -160,7 +160,7 @@ statements are parsed at once without a lock. The tree is never changed after it
 | `Parser` | The grammar: one method per rule, from `statement()` to `primary()`. `parse(sql)` is the entrance, `nameText(name)` the way back for names. |
 | `Lexer` | Cuts the text into tokens. Used by `Parser` only. |
 | `Ast` | The tree: 20 kinds of statement, query bodies, what stands in `FROM`, and 13 kinds of expression. |
-| `SqlJson` | Finds where a piece of JSON starts and ends inside SQL, and tells an array's bracket from a JSON one. Shared with the PostgreSQL port. |
+| `SqlJson` | Finds where a piece of JSON starts and ends inside SQL, and tells an array's bracket from a JSON one. The PostgreSQL port uses it through `JsonLiterals`. |
 
 ## 4. Where to change what
 

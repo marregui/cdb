@@ -1,13 +1,14 @@
 # cdb and PostgreSQL
 
+![Three readings meet the condition v is not 5: 7 is kept, 5 is dropped, and the missing one is unknown and dropped too, in cdb as in PostgreSQL](images/postgresql-null.svg)
+
 ## In one paragraph
 
-A query that both cdb and PostgreSQL run gives the same rows in both, but for the differences found so far, which are
-on this page. Since
-1.17.0 that holds for `NULL` in a condition, for the order of `NULL`, for rounding and for numbers past their range.
-Each build compares cdb with answers of PostgreSQL 18.6, and every difference it meets is on a list in the repository.
-How to connect a PostgreSQL client is in [the wire guide](cdb.md#33-the-postgresql-wire). What changed for queries
-written before 1.17.0 is in [Upgrading cdb](upgrading.md#33-query-answers-that-change-at-1170).
+A query that both cdb and PostgreSQL run gives the same rows in both, but for the differences found so far, which are on
+this page. Since 1.17.0 that holds for `NULL` in a condition, for the order of `NULL`, for rounding and for numbers past
+their range. Each build compares cdb with answers of PostgreSQL 18.6, and every difference it meets is on a list in the
+repository. How to connect a PostgreSQL client is in [the wire guide](cdb.md#33-the-postgresql-wire). What changed for
+queries written before 1.17.0 is in [Upgrading cdb](upgrading.md#33-query-answers-that-change-at-1170).
 
 ## 1. What is the same
 
@@ -51,9 +52,9 @@ These differences are meant to stay.
 | What | cdb | PostgreSQL | Why |
 |---|---|---|---|
 | Division by zero: `1 / 0`, `1 % 0`, `1.0 / 0` | `NULL` | an error | one bad reading must not stop a report over millions of rows |
-| A cast of a text that is no number, time or `BOOLEAN`: `'abc'::BIGINT` | `NULL` | an error | the same |
+| A cast of a text that is no number, time or `BOOLEAN`: `'abc'::BIGINT` | `NULL`; a time written in the statement itself, `'abc'::TIMESTAMP`, is an error here too | an error | the same |
 | A cast of a number past the range: `1e19::BIGINT` | `NULL` | an error | the same |
-| NaN | is `NULL`, and so are the texts `NaN` and `infinity` in a cast | values of their own | it is how a missing `DOUBLE` is [stored](types.md#3-null-how-each-type-keeps-a-missing-value) |
+| NaN | is `NULL`, and so are the texts `NaN`, `inf` and `infinity` in a cast; `Infinity` and `-Infinity`, written exactly so, give infinity | values of their own | it is how a missing `DOUBLE` is [stored](types.md#3-null-how-each-type-keeps-a-missing-value) |
 | The smallest whole number, -9223372036854775808 | written in a statement it is `NULL`; computed, it is out of range | a value | it is how a missing `LONG` is stored |
 | Keys of an [`ASOF JOIN`](cdb-sql.md#71-asof-join-the-state-at-each-rows-time) | `NULL` matches `NULL` | has no such join | a row without a key finds the last row without one |
 | `sum` of a `LONG` | a `LONG`; past the range it is an error | a `numeric` | cdb has no `numeric`. So `sum(v) / count(*)` is a whole division: write `sum(v)::DOUBLE / count(*)`, or `avg(v)` |
@@ -73,7 +74,7 @@ These differences are meant to stay.
 | A number with a fraction from a subquery or an aggregate: `SELECT x::BIGINT FROM (SELECT 2.5 AS x) q` | 2, as a `DOUBLE` | 3, as a `numeric` | cdb has no `numeric`, so a column is a `DOUBLE` |
 | A text in another notation: `'0x10'::BIGINT` | `NULL` | 16 | a text is read as decimal digits. In a statement `0x10`, `0o20` and `0b10000` are 16 in both |
 | Characters past the 65,536 of the first plane, such as 😀 | count as two: `length('😀')` is 2, `LIKE '_'` does not match one, and they sort before some others | count as one | cdb keeps a text in units of 16 bits |
-| `lower('İ')` | `i` with a mark of its own | `İ` | cdb follows Unicode's full rules, by which a text can grow |
+| `lower('İ')` | `i` | `İ` | cdb changes each letter by itself, by Unicode's table of single letters, so a text never grows. PostgreSQL's answer depends on the locale of its database |
 | `concat(true)` | `true` | `t` | the text of a `BOOLEAN` is the word |
 | A chain of comparisons: `1 < 2 = true` | is read from left to right | an error | no answer is wrong |
 | A [generated](cdb-sql.md#generated-columns) `LONG` column from a text with a blank or a `+` at an end: `" 12 "` | `NULL`, where the same cast in a query gives 12 | 12 | the rows a table already has were computed so. A `DOUBLE` column reads `1f` as 1, and one with a cast to `DATE` keeps the time of day, for the same reason |

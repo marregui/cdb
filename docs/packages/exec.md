@@ -2,13 +2,13 @@
 
 ![Executor turns a plan into a tree of cursors or hands a change to its runner; both use shared helpers and the packages below](../images/pkg-exec-map.svg)
 
-**In one paragraph.** This package runs statements. It gets a finished plan and does what the plan says. A query
-becomes a tree of *cursors*, objects that each do one step and hand rows on a page at a time. A statement that changes
-data goes to a *runner*, which does the change in one transaction. `Cdb` calls it for every statement. The server
-touches two runners directly: `PgSession` and `CommitQueue` use `InsertRunner`'s settings for how long an insert waits
-for the disk, and `CdbServe` calls `BackupRunner` for a restore. It reads and writes tables through
-`internal.store`, computes expressions with `internal.expr` and aggregates with `internal.agg`, and spreads work over
-cores with `internal.exec.pool`.
+**In one paragraph.** This package runs statements. It gets a finished plan and does what the plan says. A query becomes
+a tree of *cursors*, objects that each do one step and hand rows on a page at a time. A statement that changes data goes
+to a *runner*, which does the change in one transaction. `Cdb` calls it for every statement. The server touches no class
+of this package: `internal.entry` passes on `InsertRunner`'s wait for the disk (`IngestRows.DURABLE_WAIT_MILLIS`) and
+`BackupRunner`'s restore (`EngineSetup`). The package reads and writes tables through `internal.store`, computes
+expressions with `internal.expr` and aggregates with `internal.agg`, and spreads work over cores with
+`internal.exec.pool`.
 
 ## 1. What it does
 
@@ -426,7 +426,7 @@ tables, each with its stored rows and with the ranges it has yet to compute. The
 empty folder. So the folder is empty or complete, never half. A failure or a cancel removes both.
 
 It refuses a relative path, a path inside the data root and a folder that exists. A restore is the same code, called by
-`CdbServe` with the backup as its source.
+`EngineSetup` for `CdbServe`, with the backup as its source.
 
 ### 2.12 Reading and refreshing a view
 

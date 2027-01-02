@@ -96,9 +96,10 @@ Slower: internal.store.wal.WalBenchmark.write 1.25 a second checksum per record
 
 The line names the benchmark as the table of the run does, without its parameters, then the highest ratio that is fine,
 then the reason. A second slowdown of the same benchmark is accepted on top of the first. A line without this form
-accepts nothing. It holds for every comparison that has the commit between its two builds: the one of the change, and
-each night's until the next release. When the line was forgotten, a later commit can bring it: the run of the change
-stays red, the nights pass.
+accepts nothing. It holds for every comparison in CI that has the commit between its two builds: the one of the change,
+and each night's until the next release. A comparison by hand reads the lines only with `--since <commit>`, the commit
+of the older build. When the line was forgotten, a later commit can bring it: the run of the change stays red, the
+nights pass.
 
 ## 5. Run it
 

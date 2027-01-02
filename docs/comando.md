@@ -49,7 +49,7 @@ ORDER BY agent_type;
 
 A harness that runs coding agents, such as comando, produces three kinds of event worth keeping. Each kind gets a table
 of its own, with a row per event. The names and rows here are invented; every statement and answer was run on cdb
-1.12.0.
+1.17.0.
 
 | Table | A row is written when | It answers |
 |---|---|---|

@@ -12,7 +12,7 @@ builds the trees. `internal.exec` runs them, and `internal.expr` compiles the ex
 
 | Its duty | What it leaves to others |
 |---|---|
-| names every step the engine can do, 18 for queries and 18 for changes | choosing the steps: `Planner`, `SelectPlanner`, `Ddl` in `internal.planner` |
+| names every step the engine can do, 19 for queries and 18 for changes | choosing the steps: `Planner`, `SelectPlanner`, `Ddl` in `internal.planner` |
 | carries all that a step needs, so that nobody looks at the SQL text again | names, types and the meaning of the text: `Binder` in `internal.planner` |
 | says which columns each scan must read (`ColumnUse`) | reading them, and choosing threads: `Executor` and its cursors |
 | prints a plan (`PlanText`) | the notes after `--` in `EXPLAIN`: `Executor.explain` |
@@ -131,12 +131,12 @@ which columns are read. This is a real answer:
 Limit 0, 10 -- serial
   Sort [$0] -- serial
     Aggregate keys=[symbol:SYMBOL=$1] aggs=[avg(price):DOUBLE=avg($2)] -- parallel over frames
-      Scan trades [0, 1, 2, 3, 4, 5, 6] [2026-01-03T00:00:00Z, +inf) terms [$3 > 1] -- reads [symbol, price, qty], selects on [qty], frames on the pool
+      Scan trades [0, 1, 2, 3, 4, 5, 6] [2026-01-03T00:00:00Z, +inf) terms [$3 > 1] -- reads [symbol, price], selects on [qty], frames on the pool
 ```
 
-Read it from the bottom. The scan has all seven positions and reads three columns. Its range enforces the time
-condition and its term the one on the quantity, `$3`, so there is no `Filter`. The aggregate gives two columns, so in the
-sort above it `$0` is `symbol`.
+Read it from the bottom. The scan has all seven positions and opens three columns: two whose values it hands on, and
+`qty`, which only chooses the rows. Its range enforces the time condition and its term the one on the quantity, `$3`, so
+there is no `Filter`. The aggregate gives two columns, so in the sort above it `$0` is `symbol`.
 
 A plan is also printed for a change, and is not run: `Update trades set $2=*($2, 2) where =($1, 'ETH')`. A file scan
 prints at most 8 file names. An `EXPLAIN` of an `EXPLAIN` is allowed; each one is a level of nesting, and the parser

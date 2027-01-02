@@ -50,8 +50,8 @@ digits and refuses a text with more.
 
 | Type | Smallest | Largest | Outside the range |
 |---|---|---|---|
-| `LONG` | `-9223372036854775807` | `9223372036854775807` | a number written in a statement is refused: `number out of range`; `-9223372036854775808` is `NULL`. `+`, `-`, `*` and `sum` fail: `value out of range for LONG […]`. A cast gives `NULL`: `1e19::LONG` |
-| `DOUBLE` | about `-1.8e308` | about `1.8e308` | becomes infinity |
+| `LONG` | `-9223372036854775807` | `9223372036854775807` | a number written in a statement is refused: `number out of range`; `-9223372036854775808` is `NULL`. `+`, `-` and `*` fail: `value out of range for LONG […]`, and so does `sum`: `cannot sum past the range of a LONG […]`. A cast gives `NULL`: `1e19::LONG` |
+| `DOUBLE` | about `-1.8e308` | about `1.8e308` | a number written in a statement or calculated becomes infinity. A cast of text gives `NULL`: `'1e400'::DOUBLE` |
 | `TIMESTAMP`, written as text | `0000-01-01T00:00:00Z` | `9999-12-31T23:59:59.999999Z` | the text is refused |
 | `TIMESTAMP`, written as a `LONG` | in the year -290308 | in the year 294247 | the number is refused, as it is no `LONG` |
 | `TIMESTAMP_NS`, written either way | `1677-09-21T00:12:43.145224193Z` | `2262-04-11T23:47:16.854775807Z` | the text or the number is refused |

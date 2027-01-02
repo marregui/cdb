@@ -243,7 +243,9 @@ DuckDB prints times in your computer's time zone; the instants are the same.
 
 A SQL `NULL` is an Arrow null, and `None` in Python, for every type and for an array's elements. cdb has no NaN: a
 calculation without a result is NULL. An infinite `DOUBLE` arrives as `inf`, where `/exec` gives `null`, as JSON has no
-infinity. In Python `not None` is true, so ask `value is False` when a missing `BOOLEAN` must not count as false.
+infinity. In Python `not None` is true, so ask `value is False` when a missing `BOOLEAN` must not count as false. That
+works from 1.17.0 on: in a column made before it, a missing `BOOLEAN` is `False` ([Upgrading cdb
+§3.2](upgrading.md#32-a-boolean-made-before-1170)).
 
 ```python
 one = client.table("""SELECT cast('{"rpm": 1800}' AS JSON) AS state,

@@ -784,9 +784,10 @@ until it finishes.
 the day already holds. A small day, of up to 65,536 rows, is then written anew. A larger one can be cut into *parts*:
 older rows stay in their folder, and the rest is written again with the new row in its place. In the newest part of a
 day, the rest reaches up to twice as far back from the end as the late row, so that the next late rows find a short
-part. When fewer than 32,768 rows would stay, the day is written anew as well.
-A day in parts has several folders, as in `2026-11-19.2`, `2026-11-19.7` and `2026-11-19.7.1`. Each holds a stretch of
-the day, and no two hold the same time. It is still one partition in every statement and listing.
+part. When fewer than 32,768 rows would stay, or fewer than a 128th of a day of more than 4 million rows, the day is
+written anew as well. A day in parts has several folders, as in `2026-11-19.2`, `2026-11-19.7` and `2026-11-19.7.1`.
+Each holds a stretch of the day, and no two hold the same time. It is still one partition in every statement and
+listing.
 
 While late rows keep coming, cdb keeps the newest rows of the day in a short last part, the *tail*. A commit with late
 rows writes that part anew and leaves the rest of the day alone. The tail grows with how late the rows are, from 16,384

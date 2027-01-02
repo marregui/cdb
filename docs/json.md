@@ -146,9 +146,9 @@ cdb refuses a raw unpaired UTF-16 surrogate in a write to `JSON`, `VARCHAR` or `
 malformed UTF-8 in an HTTP SQL query, a line-protocol body or a PostgreSQL wire request. When a Java string
 passed to pgjdbc contains an unpaired surrogate, the driver sends `?` in its place. cdb receives the replacement.
 
-When you cast text to `BOOLEAN` or `BOOL`, `true` in any case gives true and all other text gives false.
-SQL `NULL` stays `NULL`.
-pgjdbc's `setBoolean` binds both Java boolean values. In simple mode the driver sends `'TRUE'` or `'FALSE'`.
+When you cast text to `BOOLEAN` or `BOOL`, PostgreSQL's words count, in any case: `yes` is true and `off` is false, for
+example ([the words](cdb-sql.md#144-types-and-casts)). Any other text gives `NULL`. SQL `NULL` stays `NULL`. pgjdbc's
+`setBoolean` binds both Java boolean values. In simple mode the driver sends `'TRUE'` or `'FALSE'`.
 
 ## 2. Read fields and test arrays
 

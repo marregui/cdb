@@ -47,15 +47,15 @@ answers without the platform.
 | Statement | Time |
 |---|---|
 | `INSERT` 10,000,000 generated rows, 30 days from 8 sensors | 1.5 s |
-| average and maximum of one day | 6 ms |
-| average per sensor, all rows | 10 ms |
-| average per hour, all rows (720 buckets) | 6 ms |
+| average and maximum of one day | 5 ms |
+| average per sensor, all rows | 9 ms |
+| average per hour, all rows (720 buckets) | 7 ms |
 | the newest row of each sensor | 1 ms |
 
-The table takes 200 MB on disk. Measured on 2026-12-28 on a build of `main` shortly before 1.15.0, with a 1 GB
-heap on an Apple M2 Max, timed over HTTP. Each query time is the median of seven runs after a first one, and that
-first run took 23 to 152 ms. To try it on your own machine, start cdb as in [Quick start](#quick-start) and send each
-statement by itself, with `psql` or as the body of `/query`:
+The table takes 200 MB on disk. Measured on 2027-01-02 on cdb 1.17.0, with a 1 GB heap on an Apple M2 Max, timed over
+HTTP. Each query time is the median of seven runs after a first one, and that first run took 19 to 215 ms. To try it on
+your own machine, start cdb as in [Quick start](#quick-start) and send each statement by itself, with `psql` or as the
+body of `/query`:
 
 ```sql
 CREATE TABLE readings (ts TIMESTAMP, sensor SYMBOL, temp DOUBLE) TIMESTAMP(ts) PARTITION BY DAY;
@@ -126,10 +126,10 @@ subquery or a window function. Here it is one join, and cdb reads each table onc
 You need JDK 25. Download the [latest release](https://github.com/marregui/cdb/releases/latest), check it and start it:
 
 ```sh
-curl -fLO https://github.com/marregui/cdb/releases/download/v1.16.0/cdb-1.16.0.jar
-curl -fLO https://github.com/marregui/cdb/releases/download/v1.16.0/SHA256SUMS
+curl -fLO https://github.com/marregui/cdb/releases/download/v1.17.0/cdb-1.17.0.jar
+curl -fLO https://github.com/marregui/cdb/releases/download/v1.17.0/SHA256SUMS
 shasum -a 256 -c SHA256SUMS
-java --enable-native-access=ALL-UNNAMED -cp cdb-1.16.0.jar dev.marregui.cdb.CdbServe \
+java --enable-native-access=ALL-UNNAMED -cp cdb-1.17.0.jar dev.marregui.cdb.CdbServe \
   cdb-data/db 9100 --pg-port 8813 --auth-dir cdb-data/auth
 ```
 
@@ -177,7 +177,7 @@ The image runs on Intel and ARM machines. It holds a cut-down Java runtime and n
 ```sh
 mkdir -p cdb-data
 docker run -d --name cdb --stop-timeout 80 --user "$(id -u):$(id -g)" -p 127.0.0.1:9100:9000 \
-  -p 127.0.0.1:8813:8812 -v "$PWD/cdb-data:/data" ghcr.io/marregui/cdb:1.16.0
+  -p 127.0.0.1:8813:8812 -v "$PWD/cdb-data:/data" ghcr.io/marregui/cdb:1.17.0
 ```
 
 The commands above then work unchanged. A busy cdb can take up to 75 s to stop, and `--stop-timeout` allows for it.
@@ -208,7 +208,7 @@ Any other assistant can read the same file. CI runs its examples on every change
   probe, and [`/metrics`](docs/cdb.md#82-metrics-get-metrics) answers Prometheus.
 - **Errors say what happened.** A refused statement names what is wrong and where. If cdb cannot confirm that a write
   reached the disk, it tells you so.
-- **It is tested as a database should be.** More than 3,500 tests run on Linux and macOS for every change, with crash,
+- **It is tested as a database should be.** More than 9,000 tests run on Linux and macOS for every change, with crash,
   concurrency and randomised runs among them.
 
 [comando](https://github.com/marregui/comando) embeds cdb and keeps its own metrics in it.
@@ -231,6 +231,7 @@ Any other assistant can read the same file. CI runs its examples on every change
 | [Upgrading cdb](docs/upgrading.md) | how to move to a newer release, and back |
 | [Column types](docs/types.md) | which types a column can have, their sizes, ranges and limits, and which to choose |
 | [cdb SQL](docs/cdb-sql.md) | the language, taught from the first query, then the full reference |
+| [cdb and PostgreSQL](docs/postgresql.md) | what a query answers as in PostgreSQL, what it answers otherwise, and what cdb does not have |
 | [cdb from Python](docs/python.md) | how to read results of any size into pandas, Polars and DuckDB |
 | [JSON in cdb](docs/json.md) | write and query JSON, validate documents, work with arrays |
 | [The soak](docs/soak.md) | what one server holds under a mixed load, measured on 1.12.0, and how to size yours |

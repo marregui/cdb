@@ -4,8 +4,8 @@
 
 **In one paragraph.** This package turns rows into committed tables and committed tables into snapshots. It owns one
 data root: the folders of its tables, the lock on them, and the threads that move commits from the log into the column
-files. The operators of `internal.exec`, the planner, the catalog, the embedded API `Cdb` and the server's
-`CommitQueue` call it, nearly always through `Store`. It calls four packages below it: `store.wal` for the log,
+files. The operators of `internal.exec`, the planner, the catalog, the embedded API `Cdb` and, for the server,
+`internal.entry` call it, nearly always through `Store`. It calls four packages below it: `store.wal` for the log,
 `store.partition` for the files of a partition, `store.schema` for definitions, and `store.files` for file operations.
 
 ## 1. What it does
@@ -380,7 +380,9 @@ called while it is held.
 | Class | Role |
 |---|---|
 | `Store` | One open data root and the door to it: `reader`, `writer`, `appender`, `create`, `dropTable`, the listings, recovery at open, the order of the close. Knows all tables; the state of each is in `TableState`. |
-| `TableState` | What is shared about one table: the snapshots, the holds, the queue, the lease, the two locks, poison and suspension. Its nested `Snapshot` is what readers hold and `Queued` is one logged commit that waits. |
+| `TableState` | What is shared about one table: the snapshots, the holds, the queue, the lease, the three locks, poison and suspension. Its nested `Snapshot` is what readers hold and `Queued` is one logged commit that waits. |
+| `ApplyLock` | The apply lock of one table. Tells a waiting read whether it is held, and since when. |
+| `LateTail` | How many rows the last part of a partition keeps, so that late rows find it short. Its `Limits` are the sizes a partition is cut by. |
 | `TableReader` | The interface operators read through: a definition and the versions of the partitions. Several threads may share one. |
 | `DefaultReader` | The only `TableReader`: holds a `Snapshot` and lets go of it once, on `close`. |
 | `TableWriter` | The interface for changes: rows, columns, partitions, then `commit`. For one thread. |

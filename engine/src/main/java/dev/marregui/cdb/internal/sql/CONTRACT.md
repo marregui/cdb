@@ -166,8 +166,8 @@ view ([`asOfNowIsNotSupportedYet:209`](../../../../../../../test/java/dev/marreg
 
 ## 8. Interface
 
-Names, types and order are fixed: `Cdb`, `internal.planner`, `internal.entry`, `internal.catalog`, the server and the
-tests compile against them.
+Names, types and order are fixed: `Cdb`, `internal.planner`, `internal.expr`, `internal.entry`, `internal.catalog` and
+the tests compile against them.
 
 ```java
 public final class Parser {

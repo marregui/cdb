@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 430" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif">
+  <title>WHERE v != 5 keeps a row only when the condition is true: 7 is kept, 5 is dropped, and a missing value is unknown and dropped, in cdb as in PostgreSQL</title>
+  <defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1B1B1B"/><stop offset="1" stop-color="#121212"/></linearGradient></defs>
+  <rect width="960" height="430" fill="url(#g)"/>
+  <text x="40" y="48" fill="#E7C55A" font-size="15" letter-spacing="4">THE SAME SQL, THE SAME ROWS</text>
+  <text x="40" y="80" fill="#E8E8E8" font-size="22" font-weight="300">A missing value is unknown, and WHERE keeps only what is true</text>
+  <g font-size="14" fill="#9AA0A6">
+    <text x="40" y="128">a row</text><text x="330" y="128">the condition</text><text x="640" y="128">the answer</text>
+  </g>
+  <g fill="#1E1E1E" stroke="#AEB6C1">
+    <rect x="40" y="144" width="200" height="56" rx="6"/><rect x="40" y="220" width="200" height="56" rx="6"/><rect x="40" y="296" width="200" height="56" rx="6"/>
+  </g>
+  <g fill="#1E1E1E" stroke="#E7C55A">
+    <rect x="330" y="144" width="220" height="56" rx="6"/><rect x="330" y="220" width="220" height="56" rx="6"/><rect x="330" y="296" width="220" height="56" rx="6"/>
+    <rect x="640" y="144" width="280" height="56" rx="6"/>
+  </g>
+  <g fill="none" stroke="#9AA0A6" stroke-dasharray="5 5">
+    <rect x="640" y="220" width="280" height="56" rx="6"/><rect x="640" y="296" width="280" height="56" rx="6"/>
+  </g>
+  <g stroke="#9AA0A6">
+    <path d="M240 172H322M240 248H322M240 324H322M550 172H632M550 248H632M550 324H632"/>
+  </g>
+  <g fill="#9AA0A6">
+    <path d="M330 172l-9-5v10zM330 248l-9-5v10zM330 324l-9-5v10zM640 172l-9-5v10zM640 248l-9-5v10zM640 324l-9-5v10z"/>
+  </g>
+  <g font-family="Menlo, Consolas, monospace" font-size="16" fill="#E8E8E8">
+    <text x="60" y="178">v = 7</text><text x="60" y="254">v = 5</text><text x="60" y="330">v = NULL</text>
+    <text x="350" y="178">7 != 5</text><text x="350" y="254">5 != 5</text><text x="350" y="330">NULL != 5</text>
+  </g>
+  <g font-size="15" text-anchor="end">
+    <text x="534" y="178" fill="#E8E8E8">true</text><text x="534" y="254" fill="#E8E8E8">false</text><text x="534" y="330" fill="#E7C55A">unknown</text>
+  </g>
+  <g font-size="15">
+    <text x="660" y="178" fill="#E8E8E8">the row is kept</text><text x="660" y="254" fill="#9AA0A6">dropped</text><text x="660" y="330" fill="#9AA0A6">dropped</text>
+  </g>
+  <text x="40" y="388" fill="#9AA0A6" font-size="14">To keep the row without a value, write <tspan font-family="Menlo, Consolas, monospace" fill="#E8E8E8">v IS DISTINCT FROM 5</tspan>, in either database.</text>
+  <text x="40" y="414" fill="#9AA0A6" font-size="13">cdb · docs/postgresql.md</text>
+</svg>

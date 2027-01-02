@@ -257,6 +257,7 @@ it. The plan it answers does not change afterwards, so the frames of a query can
 | `Times` | Timestamp texts, intervals such as `2026-12`, `dateadd` and times to live. Knows no plan. |
 | `Ddl` | The statements that define: `CREATE`, `ALTER`, `DROP`, `TRUNCATE`, `BACKUP`. Checks them against the definition. |
 | `ViewPlanner` | The statements of materialised views: which queries can be one, and how a changed row maps to buckets. |
+| `NullAsFalse` | The rules of the releases up to 1.16 for `NULL`, for the query of a view that one of them made. `ViewPlanner` binds it; `Binder` and `Rel` ask it. |
 | `GeneratedColumn` | The expression of a generated column to its source column and JSON path. |
 | `FileSources` | `read_parquet` and `read_csv`: arguments, the list of files, one schema for all. |
 

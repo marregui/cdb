@@ -44,7 +44,7 @@ You may skip releases: any older one upgrades straight to the newest.
 The line of step 5:
 
 ```text
-opened data root [root=/home/you/data/lab, version=1.16.0, tables=36, unavailable=0, formats=2..5]
+opened data root [root=/home/you/data/lab, version=1.17.0, tables=36, unavailable=0, formats=2..5]
 ```
 
 | Value | Meaning |
@@ -176,9 +176,11 @@ for these forms. The last column gives the older answer on 1.17.0.
 | `NOT (v > 5)` | kept them | drops them | `(v > 5) IS NOT TRUE` |
 | `v NOT IN (1, 7)` | kept them | drops them | `v IS NULL OR v NOT IN (1, 7)` |
 | `v NOT IN (1, NULL)`, or a subquery that answers a `NULL` | the rows but 1 | no row | leave the `NULL` out of the list |
+| `s IN ('a', NULL)` | the rows with `a`, and those without a value | only the rows with `a` | `s IS NULL OR s IN ('a')` |
 | `x = NULL`, `x != NULL` | the rows without a value, and those with one | no row | `x IS NULL`, `x IS NOT NULL` |
 | `a = b`, also in `ON` of a join | `NULL` equalled `NULL` | it does not | `a IS NOT DISTINCT FROM b` |
 | `SELECT v > 5` | `false` for a `NULL` | `NULL` | `coalesce(v > 5, false)` |
+| `CASE v WHEN NULL THEN 'none' ELSE 'some' END` | `none` for a `NULL` | `some`: that branch is never taken | `CASE WHEN v IS NULL THEN 'none' ELSE 'some' END` |
 | `v BETWEEN 9 AND 1` | the values from 1 to 9 | no row | `v BETWEEN SYMMETRIC 9 AND 1` |
 | `s LIKE ''` | no row | the empty texts | leave the test out |
 
@@ -205,12 +207,12 @@ for these forms. The last column gives the older answer on 1.17.0.
 | `+`, `-`, `dateadd` of a timestamp past its range | a wrong instant; `NULL` for `TIMESTAMP_NS` | an error | no way back; test the operands first, in a `CASE` |
 | `s::BOOLEAN` | `false` for any text but `true` | `yes`, `on`, `1` and more are true, a text that is no such word is `NULL` | `coalesce(lower(s) = 'true', false)` |
 | `' 12 '::LONG`, `'+12'::LONG` | `NULL` | 12 | `CASE WHEN s NOT LIKE '% %' AND s NOT LIKE '+%' THEN s::LONG END` |
-| `'1f'::DOUBLE`, `'2d'::DOUBLE` | 1 and 2, as Java reads them | `NULL`, and `read_csv` refuses such a field of a `DOUBLE` column | take the letter off |
+| `'1f'::DOUBLE`, `'2d'::DOUBLE`, `'0x1p3'::DOUBLE` | 1, 2 and 8, as Java reads them | `NULL`, and `read_csv` refuses such a field of a `DOUBLE` column | take the letter off; write the number in decimal digits |
 | `ARRAY[2.5]::LONG[]` | cut the fraction | rounds each number as it does alone | `ARRAY[2]` |
 | `SELECT 1e`, `SELECT 1_000`, `SELECT 0x1F` | the number 1, named `e` and `_000`, and 0, named `x1F` | an error, 1000, and 31 | `SELECT 1 AS e` |
 | `ts::DATE` | the time of day stayed | midnight of the day, in UTC | `ts::TIMESTAMP` |
-| `sum(v) OVER (ORDER BY day)`, where rows have the same `day` | added one at a time | added together: each gets the total after the last of them | add a column to the `ORDER BY` that tells the rows apart |
-| `v BETWEEN symmetric - 1 AND 5`, `FROM t offset (…)`, with a column or an alias of that name | read the name | read the keyword | put the name in double quotes: `"symmetric" - 1` |
+| `sum(v) OVER (ORDER BY day)`, where rows have the same `day`; `count`, `avg`, `min`, `max` and `last_value` too | took the rows one at a time | takes them together: each gets the value after the last of them | add a column to the `ORDER BY` that tells the rows apart |
+| `v BETWEEN symmetric - 1 AND 5`, with a column of that name | read the name | read the keyword | put the name in double quotes: `"symmetric" - 1` |
 
 ### 3.4 Views made before 1.17.0
 
