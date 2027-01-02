@@ -4,6 +4,7 @@ import java.lang.reflect.Field;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Queue;
 import java.util.Random;
 import java.util.Set;
@@ -20,6 +21,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.LockSupport;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BooleanSupplier;
+import java.util.function.IntFunction;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -28,6 +30,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import dev.marregui.cdb.CdbCancel;
 import dev.marregui.cdb.CdbException;
+import dev.marregui.cdb.internal.vector.QueryMemory;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -405,6 +408,192 @@ class QueryPoolTest {
         }
     }
 
+    /// While the only worker holds the frame awaited and the results are small, the consumer runs every other frame of
+    /// the window: here the last of them lets the held one go.
+    @Test
+    void aConsumerRunsTheFreeFramesWhileAWorkerHoldsItsOwn() throws InterruptedException {
+        final CountDownLatch held = new CountDownLatch(1);
+        final CountDownLatch gate = new CountDownLatch(1);
+        final Map<Integer, Thread> runners = new ConcurrentHashMap<>();
+        try (final QueryPool pool = QueryPool.of(1);
+             final Job<Integer> job = pool.submit(40, f -> {
+                 runners.put(f, Thread.currentThread());
+                 if (f == 0) {
+                     held.countDown();
+                     awaitLatch(gate);
+                 } else if (f == 5) {
+                     gate.countDown();
+                 }
+                 return f;
+             }, context(pool, null), _ -> true)) {
+            try {
+                assertThat(held.await(TIMEOUT_SECONDS, TimeUnit.SECONDS)).isTrue();
+                assertThat(job.await(0)).isZero();
+                assertThat(runners.get(0)).isNotSameAs(Thread.currentThread());
+                // awaited is 1 and the window 4 * 1 + 1: frames below 6
+                for (int f = 1; f <= 5; f++) {
+                    assertThat(runners.get(f)).as("runner of frame %d", f).isSameAs(Thread.currentThread());
+                }
+                for (int f = 1; f < 40; f++) {
+                    assertThat(job.await(f)).isEqualTo(f);
+                }
+            } finally {
+                gate.countDown();
+            }
+        }
+    }
+
+    /// A consumer whose frame a worker holds waits for it, and runs no other, in a job of results that are not small
+    /// and in one of ordinary results.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aConsumerWaitsWhereTheResultsAreNotSmall(final boolean asked) throws InterruptedException {
+        final CountDownLatch held = new CountDownLatch(1);
+        final CountDownLatch gate = new CountDownLatch(1);
+        final Set<Integer> ran = ConcurrentHashMap.newKeySet();
+        final AtomicInteger answer = new AtomicInteger(-1);
+        final IntFunction<Integer> work = f -> {
+            ran.add(f);
+            if (f == 1) {
+                held.countDown();
+                awaitLatch(gate);
+            }
+            return f;
+        };
+        try (final QueryPool pool = QueryPool.of(1);
+             final Job<Integer> job = asked ? pool.submit(40, work, context(pool, null), _ -> false)
+                     : pool.submit(40, work, context(pool, null))) {
+            try {
+                // the worker then has frame 0 behind it, whose result narrowed the window where the job asks
+                assertThat(held.await(TIMEOUT_SECONDS, TimeUnit.SECONDS)).isTrue();
+                assertThat(job.await(0)).isZero();
+                final Thread consumer = Thread.ofPlatform().name("query-pool-test-consumer")
+                        .start(() -> answer.set(job.await(1)));
+                assertEventually(() -> LockSupport.getBlocker(consumer) == job, "the consumer parked for its frame");
+                assertThat(ran).containsExactlyInAnyOrder(0, 1);
+                gate.countDown();
+                assertThat(consumer.join(Duration.ofSeconds(TIMEOUT_SECONDS))).isTrue();
+                assertThat(answer).hasValue(1);
+            } finally {
+                gate.countDown();
+            }
+        }
+    }
+
+    /// The consumer takes no further frame once its own is done, or once it is interrupted: here the frame it runs
+    /// beside its own sees to either.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aConsumerStopsRunningOtherFrames(final boolean interrupted) throws InterruptedException {
+        final CountDownLatch held = new CountDownLatch(1);
+        final CountDownLatch gate = new CountDownLatch(1);
+        final CountDownLatch end = new CountDownLatch(1);
+        final Thread consumer = Thread.currentThread();
+        final AtomicReference<Thread> worker = new AtomicReference<>();
+        final Set<Integer> byConsumer = ConcurrentHashMap.newKeySet();
+        try (final QueryPool pool = QueryPool.of(1);
+             final Job<Integer> job = pool.submit(6, f -> {
+                 if (Thread.currentThread() == consumer) {
+                     byConsumer.add(f);
+                     if (interrupted) {
+                         consumer.interrupt();
+                     } else {
+                         gate.countDown();
+                         // the worker is past frame 0 once it has begun its next one
+                         assertEventually(() -> worker.get() != null, "the worker went on");
+                     }
+                 } else if (f == 0) {
+                     held.countDown();
+                     awaitLatch(gate);
+                 } else {
+                     // held here, so that frames are left for a consumer that would go on
+                     worker.set(Thread.currentThread());
+                     awaitLatch(end);
+                 }
+                 return f;
+             }, context(pool, null), _ -> true)) {
+            try {
+                assertThat(held.await(TIMEOUT_SECONDS, TimeUnit.SECONDS)).isTrue();
+                if (interrupted) {
+                    assertThatThrownBy(() -> job.await(0)).isInstanceOf(CdbException.class);
+                    assertThat(Thread.interrupted()).isTrue();
+                } else {
+                    assertThat(job.await(0)).isZero();
+                }
+                assertThat(byConsumer).containsExactly(1);
+            } finally {
+                gate.countDown();
+                end.countDown();
+            }
+        }
+    }
+
+    /// The consumer does not wait for memory in a frame it runs beside its own, as only its merge gives back what the
+    /// frames done hold: the frame is left, and runs again in its turn, when there is room.
+    @Test
+    void aConsumerLeavesAFrameThatFindsNoRoomToItsTurn() throws InterruptedException {
+        final long freeBytes = 1L << 20;
+        final QueryMemory.Budget budget = new QueryMemory.Budget(1_000L);
+        final CountDownLatch held = new CountDownLatch(1);
+        final CountDownLatch gate = new CountDownLatch(1);
+        final AtomicInteger firstRuns = new AtomicInteger();
+        final int merged = QueryMemory.scoped(budget, () -> {
+            QueryMemory.current().add(freeBytes);
+            try (final QueryPool pool = QueryPool.of(1);
+                 final Job<QueryMemory.Holding> job = pool.submit(2, f -> {
+                     final QueryMemory.Holding holding = QueryMemory.hold();
+                     if (f == 0) {
+                         holding.set(600L);
+                         held.countDown();
+                         awaitLatch(gate);
+                     } else {
+                         // the second run comes after the merge of frame 0
+                         firstRuns.incrementAndGet();
+                         gate.countDown();
+                         holding.set(600L);
+                     }
+                     return holding;
+                 }, context(pool, null), _ -> true)) {
+                awaitLatch(held);
+                job.await(0).release();
+                job.await(1).release();
+                return 2;
+            } finally {
+                gate.countDown();
+            }
+        });
+        assertThat(merged).isEqualTo(2);
+        assertThat(firstRuns).hasValue(2);
+    }
+
+    /// A cancel that comes while the consumer runs another frame ends its await after that frame: it starts no more.
+    @Test
+    void aCancelStopsAConsumerThatRunsOtherFrames() throws InterruptedException {
+        final CountDownLatch held = new CountDownLatch(1);
+        final CountDownLatch gate = new CountDownLatch(1);
+        final CdbCancel cancel = new CdbCancel();
+        final Set<Integer> ran = ConcurrentHashMap.newKeySet();
+        try (final QueryPool pool = QueryPool.of(1);
+             final Job<Integer> job = pool.submit(40, f -> {
+                 ran.add(f);
+                 if (f == 0) {
+                     held.countDown();
+                     awaitLatch(gate);
+                 } else if (f == 2) {
+                     cancel.cancel();
+                 }
+                 return f;
+             }, context(pool, cancel), _ -> true)) {
+            try {
+                assertThat(held.await(TIMEOUT_SECONDS, TimeUnit.SECONDS)).isTrue();
+                assertThatThrownBy(() -> job.await(0)).isInstanceOf(CdbException.class);
+                assertThat(ran).containsExactlyInAnyOrder(0, 1, 2);
+            } finally {
+                gate.countDown();
+            }
+        }
+    }
+
     /// An interrupted await keeps the interrupt status and reports cancellation if the statement was cancelled.
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
@@ -489,10 +678,12 @@ class QueryPoolTest {
     }
 
     /// 1,000 seeded rounds of 4 consumers each submitting a job of 1 to 48 frames of random length to one pool of 3
-    /// workers at once: every frame runs exactly once and every await reads its own frame's partial.
-    @Test
-    void concurrentJobsLoseAndRepeatNoFrame() throws InterruptedException {
-        System.out.println("concurrentJobsLoseAndRepeatNoFrame seed=" + SEED);
+    /// workers at once: every frame runs exactly once and every await reads its own frame's partial, also where the
+    /// consumers run other frames than their own.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void concurrentJobsLoseAndRepeatNoFrame(final boolean small) throws InterruptedException {
+        System.out.println("concurrentJobsLoseAndRepeatNoFrame small=" + small + " seed=" + SEED);
         final int consumers = 4;
         final int rounds = 1_000;
         final CyclicBarrier start = new CyclicBarrier(consumers);
@@ -517,11 +708,14 @@ class QueryPoolTest {
                             }
                             final AtomicIntegerArray runs = new AtomicIntegerArray(frames);
                             final int base = (id * rounds + r) * 64;
-                            try (final Job<Integer> job = pool.submit(frames, f -> {
+                            final IntFunction<Integer> work = f -> {
                                 runs.incrementAndGet(f);
                                 spin(spins[f]);
                                 return base + f;
-                            }, context(pool, null))) {
+                            };
+                            try (final Job<Integer> job = small
+                                    ? pool.submit(frames, work, context(pool, null), _ -> true)
+                                    : pool.submit(frames, work, context(pool, null))) {
                                 for (int f = 0; f < frames; f++) {
                                     if (job.await(f) != base + f) {
                                         wrong.incrementAndGet();

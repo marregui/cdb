@@ -46,6 +46,8 @@ final class SampleByCursor implements Cursor {
     // bound, not tuned; timings of met and missed limits on real tables would settle a better share
     private static final int LATEST_SHARE = 4;
 
+    // the partials not merged yet
+    private final AheadPages ahead = new AheadPages();
     // the input of the serial operator, null over frames
     private final Cursor child;
     private final long count;
@@ -78,6 +80,9 @@ final class SampleByCursor implements Cursor {
     private long[] bucketStarts;
     private int[] cells;
     private boolean closed;
+    // set by a thread that finds no room for a partial, cleared by the consumer once it has made one in its turn, read
+    // by every thread before it makes one ahead. It saves work; no result depends on it
+    private volatile boolean crowded;
     private int emitted;
     private int keys;
     // per LINEAR aggregate, the one row a neighbour's value is read into; null for any other fill
@@ -249,9 +254,27 @@ final class SampleByCursor implements Cursor {
         }
     }
 
-    // a frame's partial, on a pool worker or the consuming thread: its accumulation and table are its own
-    private AggTable partial(final int frame) {
-        final Accumulation partial = new Accumulation(new AggTable(tableTypes, spec.aggs(), nowMicros),
+    // the frames from first on into the table. What is made ahead never waits for memory: a partial without room is
+    // dropped and made in its turn, when those before it are merged and hold nothing
+    private void mergeFrames(final int first) {
+        try {
+            table.mergeFrames(source, first, frame -> crowded ? null : partial(frame, ahead), this::alone);
+        } finally {
+            ahead.release();
+        }
+    }
+
+    // the partial of a frame left to its turn, after which the others try again
+    private AggTable alone(final int frame) {
+        final AggTable partial = partial(frame, null);
+        crowded = false;
+        return partial;
+    }
+
+    // a frame's partial, on a pool worker or the consuming thread: its accumulation and table are its own. Counted in
+    // `counted`, and null when that has no room for it; held by the query when `counted` is null
+    private AggTable partial(final int frame, final AheadPages counted) {
+        final Accumulation partial = new Accumulation(new AggTable(tableTypes, spec.aggs(), nowMicros, counted),
                 source.risesByRow(timestampColumn));
         try (final Cursor rows = partial.rising && !timestampRead
                 ? source.openBuckets(frame, timestampColumn, strideInUnit)
@@ -260,6 +283,11 @@ final class SampleByCursor implements Cursor {
             while ((page = rows.borrow()) != null) {
                 source.context().check();
                 partial.add(page);
+                if (partial.table.isRefused()) {
+                    crowded = true;
+                    partial.table.release();
+                    return null;
+                }
             }
         } catch (final RuntimeException | Error e) {
             partial.table.release();
@@ -279,7 +307,7 @@ final class SampleByCursor implements Cursor {
         } else if (canReadLatest()) {
             latest = readLatest();
         } else {
-            table.mergeFrames(source, this::partial);
+            mergeFrames(0);
             latest = 0;
         }
         final int groups = table.groups();
@@ -352,10 +380,10 @@ final class SampleByCursor implements Cursor {
                 rowsLeft -= source.rowsFrom(frames - length);
             }
             if (framesLeft < 0 || rowsLeft < 0) {
-                table.mergeFrames(source, this::partial);
+                mergeFrames(0);
                 return limit;
             }
-            table.mergeFrames(source, frames - length, this::partial);
+            mergeFrames(frames - length);
             final int groups = table.groups();
             if (groups > limit) {
                 table.writeKey(0, 0, first, 0);

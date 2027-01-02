@@ -189,7 +189,7 @@ class JoinTotalsTest {
         for (final int threads : POOLS) {
             try (final QueryPool pool = QueryPool.of(threads)) {
                 QueryMemory.scoped(new QueryMemory.Budget(GROUPS_BYTES), () -> {
-                    // as if other queries had taken all that is read ahead: every partial is the query's own
+                    // as if other queries had taken all that is read ahead: fewer partials have room
                     assertThat(QueryMemory.current().addAhead(GROUPS_BYTES / 4)).isTrue();
                     assertThatThrownBy(() -> ParallelRows.drain(
                             Executor.open(plan, store, NOW, new QueryContext(null, pool))))

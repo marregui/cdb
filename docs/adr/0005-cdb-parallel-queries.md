@@ -31,10 +31,12 @@ repeatable answers and one shared pool of cores minus one.
 
 - A GROUP BY of 6,220,800 rows ASOF-joined to 36 took 198 ms while the joined rows were aggregated on one thread, and
   37 ms per frame; without the join it takes 27 ms (M2 Max, 12 threads, 2026-12-27).
-- The partials of a GROUP BY above a join count as read ahead, since a key of the right side can give each of them every
-  group. When one finds no room, the consumer makes that frame's partial itself. One partial then stands beside the
-  groups, where a single thread needed none: such a total takes 1.2 to 1.6 times the memory it did, at any number of
-  threads. Adding the rows straight to the groups would save it and make the last digits depend on the free memory.
+- The partials of a GROUP BY or a SAMPLE BY are counted beside the query's own rows, since each frame can hold every
+  group: above a join since 2026-12-27, over a scan since 2027-01-02. Where they have room:
+  [ADR 0023](0023-cdb-query-memory.md). When one finds none, the consumer makes that frame's partial itself. One partial then stands beside the groups, where a single thread needed none: a total above a join takes 1.2
+  to 1.6 times the memory it did, at any number of threads. Adding the rows straight to the groups would save it and
+  make the last digits depend on the free memory. Over a scan of 16 frames with the same 20,000 groups in each, on 11
+  workers, a GROUP BY is answered with 2 MiB and a SAMPLE BY with 3, where partials held by the query took 16 and 24.
 - A double sum or average, above a join too, groups its additions by frame, so it may differ from the serial cdb's: usually in the last
   digits, but cancellation or overflow can change the whole value (1, 1e17, -1e17 gives 0 serially and 1 when a
   frame ends after the 1), as any change of summation order can. Every other answer is the serial one, and every

@@ -25,46 +25,48 @@ class AggTableRunAheadTest {
 
     private static final int THREADS = 3;
     private static final int FRAMES = 200;
-    // the frame the merge waits for while the others run on
+    // the frame the merge waits for while the others run on, where frames before it matter
     private static final int SLOW = 50;
     // how long the slow frame waits for more frames to start: long against a worker's next claim (micros)
     private static final long SLOW_MILLIS = 300L;
     // 16 bytes a group at least, so above the 128 KiB of a small partial
     private static final int MANY_GROUPS = 16 * Page.CAPACITY;
 
-    /// With one group a frame, the three workers get twelve frames and one more past the slow one.
+    /// With one group a frame, the three workers get twelve frames and one more past the slow one. That is the first
+    /// frame, which the merge awaits whoever runs it: a later one the merging thread may run before its turn, while it
+    /// awaits an earlier one, and the frames others may start are counted from that.
     @Test
     void smallPartialsLetTheWorkersRunOn() {
-        assertThat(ranPastTheSlowFrame(1, 1)).isEqualTo(4 * THREADS + 1);
+        assertThat(ranPastTheSlowFrame(0, 1, 1)).isEqualTo(4 * THREADS + 1);
     }
 
     /// With thousands of groups a frame, they stop after one frame each and one more.
     @Test
     void largePartialsHoldTheWorkers() {
-        assertThat(ranPastTheSlowFrame(MANY_GROUPS, MANY_GROUPS)).isBetween(0, THREADS + 1);
+        assertThat(ranPastTheSlowFrame(SLOW, MANY_GROUPS, MANY_GROUPS)).isBetween(0, THREADS + 1);
     }
 
     /// Small frames first, then large ones from the slow one on: no more large partials wait than one a worker and one
     /// more, as the worker that makes the first large one holds the others.
     @Test
     void theFirstLargePartialHoldsTheWorkers() {
-        assertThat(ranPastTheSlowFrame(1, MANY_GROUPS)).isBetween(0, THREADS + 1);
+        assertThat(ranPastTheSlowFrame(SLOW, 1, MANY_GROUPS)).isBetween(0, THREADS + 1);
     }
 
     // how far past the slow frame others had started when it ended, each frame before it of `before` groups, and it and
     // the later ones of `groups`
-    private static int ranPastTheSlowFrame(final int before, final int groups) {
+    private static int ranPastTheSlowFrame(final int slow, final int before, final int groups) {
         final AtomicInteger highest = new AtomicInteger(-1);
         final AtomicInteger seen = new AtomicInteger(-1);
         try (final QueryPool pool = QueryPool.of(THREADS)) {
             final AggTable total = table();
             total.mergeFrames(new Frames(new QueryContext(null, pool)), frame -> {
                 highest.accumulateAndGet(frame, Math::max);
-                if (frame == SLOW) {
+                if (frame == slow) {
                     LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(SLOW_MILLIS));
-                    seen.set(highest.get() - SLOW);
+                    seen.set(highest.get() - slow);
                 }
-                return filled(frame < SLOW ? before : groups);
+                return filled(frame < slow ? before : groups);
             });
             assertThat(total.groups()).isEqualTo(groups);
         }

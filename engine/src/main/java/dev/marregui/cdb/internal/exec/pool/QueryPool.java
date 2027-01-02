@@ -112,16 +112,27 @@ public final class QueryPool implements AutoCloseable {
      * checked before each frame starts. The caller closes the job.
      */
     public <P> Job<P> submit(final int frames, final IntFunction<P> work, final QueryContext ctx) {
-        return submit(frames, work, ctx, _ -> false);
+        return submitJob(frames, work, ctx, null);
     }
 
     /**
      * {@link #submit(int, IntFunction, QueryContext)} whose workers run {@value #SMALL_AHEAD} frames each past the last
      * one awaited, in place of one, until a frame's result is not {@code small}: then one again, to the job's end. The
      * thread that ran the frame asks, before it takes another, so the results that are not small and wait for the
-     * consumer are no more than without this.
+     * consumer are no more than without this. As long as the results are small, a consumer whose frame is not done yet
+     * runs other frames in place of waiting, so that it is for a caller that awaits every frame.
      */
     public <P> Job<P> submit(
+            final int frames,
+            final IntFunction<P> work,
+            final QueryContext ctx,
+            final Predicate<P> small
+    ) {
+        return submitJob(frames, work, ctx, small);
+    }
+
+    // small is null for a job whose results are not small
+    private <P> Job<P> submitJob(
             final int frames,
             final IntFunction<P> work,
             final QueryContext ctx,
@@ -278,7 +289,8 @@ public final class QueryPool implements AutoCloseable {
 
     /**
      * One submit's frames. A frame is claimed once, by a worker or by the consumer, through a compare-and-set of its
-     * state; workers take the frames in order through the job's claim index, the consumer the frame it awaits. A
+     * state; workers take the frames in order through the job's claim index, the consumer the frame it awaits and,
+     * while another thread runs that one and the results are small, others through the index. A
      * frame's failure stops the frames after it that have not started, and the frames before it still run, so the
      * consumer, reading in frame order, meets the failure of the lowest failed frame, as a serial run would; a
      * failure of the consumer's own (its cancel, an interrupt) stops every frame.
@@ -317,17 +329,21 @@ public final class QueryPool implements AutoCloseable {
         private volatile Failure failure;
         // the consumer's: an await threw the failure, so every later await throws it
         private boolean thrown;
-        // the claim index: the next frame a worker tries, raised through NEXT by the workers; read by the queue
+        // the claim index: the next frame to try, raised through NEXT by the workers and the consumer, read by the
+        // queue
         private volatile int next;
-        // the frame after the last one the consumer awaited: written by the consumer, read by the workers, which claim
-        // only frames below it plus the window, so the partials held ahead of the merge stay bounded
+        // the frame after the last one the consumer awaited: written by the consumer, read by every claimer through the
+        // index, which takes only frames below it plus the window, so the partials held ahead of the merge stay bounded
         private volatile int awaited;
         // how many frames workers may run past the last one awaited: one per worker and one more, so every worker
         // has a frame while the consumer merges, and more while the results are small; it bounds the partials held
         // ahead of the merge, an exchange's pages included. Lowered once, by the runner of a frame whose result is not
-        // small, read by the workers
+        // small, read by the claimers
         private volatile int window;
+        // null when no result is small
         private final Predicate<P> small;
+        // whether every result so far is small: cleared with the lower window, read by the consumer
+        private volatile boolean allSmall;
         // the frames entered and not yet left, through RUNNING by their runners; read by close
         private volatile int running;
         // the consumer while it parks for a frame or for the close, else null: written by the consumer, read by the
@@ -359,7 +375,9 @@ public final class QueryPool implements AutoCloseable {
             this.results = new Object[frames];
             this.states = new int[frames];
             this.small = small;
-            this.window = (int) Math.min(frames, (long) pool.threads * SMALL_AHEAD + 1L);
+            this.allSmall = small != null;
+            this.window = small == null ? pool.threads + 1
+                    : (int) Math.min(frames, (long) pool.threads * SMALL_AHEAD + 1L);
         }
 
         @Override
@@ -388,6 +406,7 @@ public final class QueryPool implements AutoCloseable {
                     leave();
                 }
             }
+            runOthersUntilDone(frame);
             waitFor(frame);
             throwIfFailed(frame);
             return result(frame);
@@ -423,7 +442,7 @@ public final class QueryPool implements AutoCloseable {
             return frames;
         }
 
-        // a worker's claim of the next unclaimed frame, entered; -1 when none is left or the job stopped
+        // the claim of the next unclaimed frame, entered; -1 when none is left below the window or the job stopped
         int claimNext() {
             while (true) {
                 final int frame = next;
@@ -461,18 +480,40 @@ public final class QueryPool implements AutoCloseable {
         void run(final int frame) {
             try {
                 ctx.check();
-                final P made = memory.within(() -> work.apply(frame));
-                if (!small.test(made)) {
-                    window = pool.threads + 1;
-                }
-                results[frame] = made;
-                // the result before the state: whoever reads DONE reads the result
-                STATE.setVolatile(states, frame, DONE);
+                keep(frame, memory.within(() -> work.apply(frame)));
             } catch (final Throwable t) {
                 fail(frame, t);
             } finally {
                 leave();
             }
+        }
+
+        private void keep(final int frame, final P made) {
+            if (small != null && !small.test(made)) {
+                window = pool.threads + 1;
+                allSmall = false;
+            }
+            results[frame] = made;
+            // the result before the state: whoever reads DONE reads the result
+            STATE.setVolatile(states, frame, DONE);
+        }
+
+        // the consumer's run of a frame it does not await. It must not wait for memory: what the frames done hold is
+        // given back by the merge, which is the consumer's. Without room the frame is unclaimed again, for the consumer
+        // to run in its turn, and the answer is false
+        private boolean runIfRoom(final int frame) {
+            try {
+                ctx.check();
+                keep(frame, memory.withoutWaiting(() -> work.apply(frame)));
+            } catch (final QueryMemory.NoRoomException _) {
+                STATE.setVolatile(states, frame, UNCLAIMED);
+                return false;
+            } catch (final Throwable t) {
+                fail(frame, t);
+            } finally {
+                leave();
+            }
+            return true;
         }
 
         // the first frame that does not start: the failed frame's, 0 after a failure of the consumer's
@@ -498,6 +539,19 @@ public final class QueryPool implements AutoCloseable {
             final Thread consumer = waiter;
             if (consumer != null) {
                 LockSupport.unpark(consumer);
+            }
+        }
+
+        // the consumer's: runs free frames while a worker runs the one it awaits, as the pool has a thread fewer than
+        // the machine has cores. 10 million rows on 4 cores (EPYC 7763, Linux, 2027-01-02) kept 3 of them busy without
+        // it. Results that are not small take the merge long, which then must not wait for a frame
+        private void runOthersUntilDone(final int frame) {
+            while (allSmall && (int) STATE.getVolatile(states, frame) != DONE && !failedAt(frame)
+                    && !Thread.currentThread().isInterrupted()) {
+                final int other = claimNext();
+                if (other < 0 || !runIfRoom(other)) {
+                    return;
+                }
             }
         }
 

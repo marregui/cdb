@@ -183,7 +183,7 @@ class CursorEdgeTest {
         final long limitBytes = 4L << 20;
         for (final long aheadBytes : new long[] {0L, limitBytes / 4L}) {
             QueryMemory.scoped(new QueryMemory.Budget(limitBytes), () -> {
-                assertThat(QueryMemory.current().addPartial(aheadBytes)).isTrue();
+                assertThat(QueryMemory.current().addKept(aheadBytes)).isTrue();
                 final SharedRows shared = new SharedRows(QueryContext.uncancellable());
                 final RowsFakes.ListCursor second = RowsFakes.longs(100, 100 / pages);
                 final List<FramedCursor> readers = List.of(shared.reader(RowsFakes.longs(100, 100 / pages)),

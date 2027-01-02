@@ -82,9 +82,7 @@ A join over a segment can hand its frames on as well. `FramedCursor.frames()` re
 joined rows frame by frame, through any filters and projections above the join (`FrameStageCursor`). `GROUP BY` and a
 second join take them, so a frame is scanned, joined and aggregated by one worker and no joined page waits for the
 query's thread. When an ASOF join ends as the serial merge, `frames()` gives null and the rows come through `next()`.
-The partial tables count as read ahead: a key of the right side can give every frame every group. When one finds no
-room, the query's thread works out that frame itself, to the same bits. A join over a join with
-no `GROUP BY` above streams its left side.
+A join over a join with no `GROUP BY` above streams its left side.
 
 What sits on top of a segment decides what a frame gives back:
 
@@ -104,6 +102,15 @@ next one would go past either, one full scan answers instead, so a limit that is
 more than the full scan. Each pass uses the same snapshot and merges the original frames in time order. The full scan
 runs from the start when the scan has fewer than four frames, or when leaving rows unread could skip an expression or
 aggregate error.
+
+The partial tables of `GROUP BY` and `SAMPLE BY` are counted beside the query's own rows until they are merged
+(`AheadPages`), as every frame can hold every group. They have room in what may be read ahead, a quarter of the budget
+for all queries together; then while no more than half the budget is in use; then in the query's free 1 MiB, so that
+other queries do not take a small total's threads away. When one finds no room, it is dropped, and the query's thread
+works that frame out itself when its turn comes, to the same bits. Frames begun before that are left to the query's
+thread too, so a large total in a small budget runs mostly on one thread: slower, not refused. By then the partials
+before it are merged and hold nothing, so such a query needs room for its groups and one partial beside them, on any
+number of threads.
 
 `ExchangeCursor` starts its job at the first `next`, not when it is built. Pages that wait for their turn count against
 the query's memory (`AheadPages`). When there is no room for more, the frame gives up its pages, and the query's thread
@@ -462,7 +469,7 @@ time, up to 60 s. The thread ends only when the store closes. A cursor belongs t
 | the snapshot of a `FrameSource` | nobody writes to it; it closes after the job and every frame's cursor |
 | a join's right table | finished before the job starts, then only read |
 | a window's input pages and the arrays of results | the input is only read; each task writes the rows of its own partition |
-| the bytes read ahead (`AheadPages`) | one atomic counter |
+| the bytes of pages and partial tables made ahead (`AheadPages`) | two atomic counters |
 | the kept frames of a `SharedRows` | a frame's pages are set once, through an atomic array, and then only read |
 | a table being changed | the store's lease: one writer at a time |
 
@@ -498,7 +505,7 @@ it was.
 | `SharedRows` | the rows of a `WITH` query read more than once, kept from the first use for the others |
 | `ScanCursor` | reads a table: selects by terms, then copies the columns needed |
 | `ExchangeCursor` | hands out the pages of parallel frames in frame order |
-| `AheadPages` | counts the bytes of pages read before their turn |
+| `AheadPages` | counts the bytes of pages and partial tables made before their turn |
 | `ScanFilter` | the part of a filter its scan decides: by dictionary value, or on the filter's own columns |
 | `FilterCursor` | keeps the rows whose condition is true, packed into full pages |
 | `ProjectCursor` | computes the output columns, passing plain ones on |
